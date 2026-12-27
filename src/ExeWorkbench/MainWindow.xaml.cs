@@ -1,0 +1,791 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using ExeWorkbench.Core;
+using ICSharpCode.AvalonEdit.Highlighting;
+using ICSharpCode.AvalonEdit.Search;
+using Microsoft.Win32;
+
+namespace ExeWorkbench;
+
+public partial class MainWindow : Window
+{
+    private readonly Analyzer _analyzer = new();
+    private readonly Dictionary<string, FileNode> _visibleFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SearchPanel _search;
+    private AnalysisWorkspace? _workspace;
+    private IReadOnlyList<WorkspaceFile> _files = [];
+    private WorkspaceFile? _document;
+    private WorkspaceFile? _appManifest;
+    private WorkspaceFile? _appCode;
+    private WorkspaceFile? _componentCode;
+    private IReadOnlyList<LicenseComponent> _licenseComponents = [];
+    private Encoding? _encoding;
+    private string? _hexPreview;
+    private string? _binarySummary;
+    private bool _showHex;
+    private bool _showingSearchExcerpt;
+    private CancellationTokenSource? _operation;
+    private bool _changingEditor;
+    private bool _changingTree;
+    private bool _navigating;
+    private bool _saving;
+    private bool _dirty;
+    private bool _allowClose;
+    private bool _closePending;
+    private bool _scanCompleted;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        Editor.Options.ConvertTabsToSpaces = true;
+        Editor.Options.IndentationSize = 4;
+        Editor.TextArea.SelectionBrush = (Brush)FindResource("ActiveBrush");
+        Editor.TextArea.SelectionForeground = (Brush)FindResource("TextBrush");
+        _search = SearchPanel.Install(Editor);
+        Loaded += async (_, _) =>
+        {
+            var args = Environment.GetCommandLineArgs();
+            if (args.Length == 2 && File.Exists(args[1])) await OpenAsync(args[1]);
+        };
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+    private void Window_SourceInitialized(object? sender, EventArgs e)
+    {
+        const int darkMode = 20;
+        var enabled = 1;
+        _ = DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, darkMode, ref enabled, sizeof(int));
+    }
+
+    private async void Open_Click(object sender, RoutedEventArgs e) => await BrowseAsync();
+
+    private async Task BrowseAsync()
+    {
+        if (_operation is not null) return;
+        var dialog = new OpenFileDialog
+        {
+            Title = "Open a Windows application or installer",
+            CheckFileExists = true,
+            Filter = "Windows apps and installers|*.exe;*.dll;*.node;*.msi;*.zip;*.cab;*.7z;*.asar|All files|*.*"
+        };
+        if (dialog.ShowDialog(this) == true) await OpenAsync(dialog.FileName);
+    }
+
+    private async void Paste_Click(object sender, RoutedEventArgs e) => await PasteAsync();
+
+    private async Task PasteAsync()
+    {
+        if (_operation is not null) return;
+        try
+        {
+            if (Clipboard.ContainsFileDropList() && Clipboard.GetFileDropList().Count > 0)
+            {
+                await OpenAsync(Clipboard.GetFileDropList()[0]!);
+                return;
+            }
+            var path = Clipboard.ContainsText() ? Clipboard.GetText().Trim().Trim('"') : "";
+            if (Path.IsPathFullyQualified(path) && File.Exists(path)) await OpenAsync(path);
+            else SetStatus("Copy a file in Explorer or copy its full path, then select Paste file.", isError: true);
+        }
+        catch (ExternalException error) { SetStatus(error.Message, isError: true); }
+    }
+
+    private void Window_DragOver(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        e.Effects = _operation is null ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private async void Window_Drop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] { Length: > 0 } paths) return;
+        e.Handled = true;
+        await OpenAsync(paths[0]);
+    }
+
+    private async void Window_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.F && Editor.IsVisible)
+        {
+            e.Handled = true;
+            _search.Open();
+            _search.Reactivate();
+            return;
+        }
+        if (Keyboard.Modifiers != ModifierKeys.Control) return;
+        switch (e.Key)
+        {
+            case Key.O: e.Handled = true; await BrowseAsync(); break;
+            case Key.S: e.Handled = true; await SaveAsync(); break;
+            case Key.E: e.Handled = true; await ExportAsync(); break;
+            case Key.V when !Editor.IsKeyboardFocusWithin && !FilterBox.IsKeyboardFocusWithin && !SearchQuery.IsKeyboardFocusWithin:
+                e.Handled = true;
+                await PasteAsync();
+                break;
+            case Key.F:
+                e.Handled = true;
+                SearchTab.IsSelected = true;
+                SearchQuery.Focus();
+                SearchQuery.SelectAll();
+                break;
+        }
+    }
+
+    private async Task OpenAsync(string path)
+    {
+        if (_operation is not null || _navigating || _saving || !await ConfirmEditsAsync()) return;
+        using var operation = BeginOperation("Opening " + Path.GetFileName(path) + "…");
+        try
+        {
+            var progress = new Progress<string>(message =>
+            {
+                if (ReferenceEquals(_operation, operation)) SetStatus(message);
+            });
+            var workspace = await Task.Run(() => _analyzer.AnalyzeAsync(path, progress, operation.Token), operation.Token);
+            _workspace = workspace;
+            _scanCompleted = false;
+            SearchResults.ItemsSource = null;
+            SearchSummary.Text = "Search all recovered text files.";
+            ResetEditor();
+            FilterBox.Clear();
+            RefreshWorkspace();
+            TargetStatus.Text = Path.GetFileName(workspace.Source);
+            TargetStatus.ToolTip = workspace.Source;
+            Title = $"EXE Workbench V2 — {Path.GetFileName(workspace.Source)}";
+            InspectorTabs.SelectedIndex = _files.Count == 0 ? 2 : 0;
+            var initial = _appCode ?? _files.FirstOrDefault(file => Path.GetExtension(file.RelativePath).Equals(".cs", StringComparison.OrdinalIgnoreCase) &&
+                                                        !Path.GetFileName(file.RelativePath).Equals("AssemblyInfo.cs", StringComparison.OrdinalIgnoreCase)) ??
+                          _files.FirstOrDefault(file => Path.GetExtension(file.RelativePath).Equals(".cs", StringComparison.OrdinalIgnoreCase)) ??
+                          _files.FirstOrDefault(file => file.RelativePath.EndsWith("app.asar contents\\package.json", StringComparison.OrdinalIgnoreCase)) ??
+                          _files.FirstOrDefault(file => file.RelativePath.EndsWith("\\resources\\app\\package.json", StringComparison.OrdinalIgnoreCase)) ??
+                          _files.FirstOrDefault(file => Path.GetExtension(file.RelativePath).Equals(".txt", StringComparison.OrdinalIgnoreCase)) ??
+                          _files.FirstOrDefault(file => Path.GetExtension(file.RelativePath).Equals(".js", StringComparison.OrdinalIgnoreCase));
+            if (initial is not null) await LoadAsync(initial);
+            SetStatus($"{workspace.Format} · {_files.Count:N0} files" + (workspace.Notes.Count > 0 ? " · See Details for analysis notes" : ""));
+        }
+        catch (OperationCanceledException) { SetStatus("Analysis canceled."); }
+        catch (Exception error) { SetStatus("Could not open the file. " + error.Message, isError: true); }
+        finally { EndOperation(); }
+    }
+
+    private void RefreshWorkspace()
+    {
+        if (_workspace is null) return;
+        _files = _workspace.GetFiles();
+        _appManifest = LicenseCatalog.FindAppManifest(_files);
+        _appCode = _appManifest is null ? null :
+            LicenseCatalog.FindSource(_workspace, _files, Path.GetDirectoryName(_appManifest.RelativePath)!);
+        BuildTree();
+        RefreshLicenses();
+        var reports = _workspace.Reports.ToList();
+        if (_workspace.Notes.Count > 0)
+            reports.Add(new AnalysisReport("Analysis notes", string.Join("\n\n", _workspace.Notes)));
+        ReportList.ItemsSource = reports;
+        ReportList.SelectedIndex = _files.Count == 0 && _workspace.Notes.Count > 0 ? reports.Count - 1 : 0;
+        DetailHeading.Text = _workspace.Format;
+        DropTitle.Text = _files.Count == 0 ? "No files recovered" : "Select a file to view";
+        DropText.Text = _files.Count == 0 ? "See Details for the detected format and analysis notes." : "Recovered code and extracted files appear in the file tree.";
+        DropOpenButton.Content = "Open another file";
+    }
+
+    private void BuildTree()
+    {
+        _changingTree = true;
+        try
+        {
+            var filter = FilterBox.Text.Trim();
+            FilterHint.Visibility = filter.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            var root = new FileNode("", null, null);
+            _visibleFiles.Clear();
+            foreach (var file in _files.Where(file => file.RelativePath.Contains(filter, StringComparison.OrdinalIgnoreCase)))
+            {
+                var parts = file.RelativePath.Split(Path.DirectorySeparatorChar);
+                var parent = root;
+                foreach (var part in parts[..^1])
+                {
+                    var child = parent.Children.FirstOrDefault(node => node.File is null && node.Name.Equals(part, StringComparison.OrdinalIgnoreCase));
+                    if (child is null)
+                    {
+                        child = new FileNode(part, parent, null) { Expanded = parent == root || filter.Length > 0 };
+                        parent.Children.Add(child);
+                    }
+                    parent = child;
+                }
+                var leaf = new FileNode(parts[^1], parent, file);
+                parent.Children.Add(leaf);
+                _visibleFiles.Add(file.RelativePath, leaf);
+            }
+            root.Sort();
+            FileTree.ItemsSource = root.Children;
+            FileCount.Text = filter.Length == 0 ? $"{_files.Count:N0}" : $"{_visibleFiles.Count:N0} / {_files.Count:N0}";
+            TreeMessage.Visibility = _visibleFiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            TreeMessage.Text = _workspace is null ? "Open a file to view its contents." : filter.Length > 0 ? "No matching files." : "No files were recovered.";
+            SelectTreeNode(_document);
+        }
+        finally { _changingTree = false; }
+    }
+
+    private void SelectTreeNode(WorkspaceFile? file)
+    {
+        if (file is null || !_visibleFiles.TryGetValue(file.RelativePath, out var node)) return;
+        var wasChanging = _changingTree;
+        _changingTree = true;
+        try
+        {
+            for (var parent = node.Parent; parent is not null; parent = parent.Parent) parent.Expanded = true;
+            node.Selected = true;
+        }
+        finally { _changingTree = wasChanging; }
+    }
+
+    private void Filter_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (FileTree is not null && FilterHint is not null) BuildTree();
+    }
+
+    private async void Tree_SelectionChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        if (_changingTree || _operation is not null || _navigating || _saving ||
+            e.NewValue is not FileNode { File: { } file } || file.RelativePath == _document?.RelativePath) return;
+        await NavigateAsync(file);
+    }
+
+    private async Task NavigateAsync(WorkspaceFile file, int? line = null, bool revealInTree = false, WorkspaceSearchHit? hit = null)
+    {
+        if (_navigating || _saving || _operation is not null) return;
+        _navigating = true;
+        try
+        {
+            if (file.RelativePath != _document?.RelativePath && !await ConfirmEditsAsync())
+            { SelectTreeNode(_document); return; }
+            if (file.RelativePath != _document?.RelativePath || (hit is not null && _encoding is null))
+                await LoadAsync(file, hit);
+            if (revealInTree && _document?.RelativePath == file.RelativePath && !_visibleFiles.ContainsKey(file.RelativePath))
+                FilterBox.Clear();
+            if (line is > 0 && _document?.RelativePath == file.RelativePath && _hexPreview is null)
+            {
+                var previewHeaderLines = _encoding is null ? 2 : 0;
+                var documentLine = _showingSearchExcerpt ? 3 : (int)Math.Min(Editor.Document.LineCount, (long)line.Value + previewHeaderLines);
+                var target = Editor.Document.GetLineByNumber(documentLine);
+                var column = hit is null ? 0 : _showingSearchExcerpt ? hit.ExcerptMatchOffset : hit.Column - 1;
+                column = Math.Min(column, target.Length);
+                Editor.TextArea.Caret.Offset = target.Offset + column;
+                Editor.Select(target.Offset + column, Math.Min(hit?.MatchLength ?? 0, target.Length - column));
+                Editor.ScrollToLine(documentLine);
+                if (hit is not null) Editor.TextArea.Caret.BringCaretToView();
+            }
+        }
+        finally { _navigating = false; }
+    }
+
+    private async Task LoadAsync(WorkspaceFile file, WorkspaceSearchHit? hit = null)
+    {
+        if (_workspace is null) return;
+        try
+        {
+            var path = _workspace.CurrentPath(file);
+            var showExcerpt = hit is not null && new FileInfo(path).Length > AnalysisWorkspace.EditorTextLimit;
+            var preview = showExcerpt
+                ? new FilePreview($"Read-only search excerpt · line {hit!.Line:N0}\r\n\r\n{hit.Excerpt}", null)
+                : await AnalysisWorkspace.PreviewAsync(path);
+            _changingEditor = true;
+            try
+            {
+                _search.Close();
+                _document = file;
+                _encoding = preview.Encoding;
+                _dirty = false;
+                var extension = Path.GetExtension(file.RelativePath);
+                Editor.SyntaxHighlighting = _encoding is null ? null : DarkHighlighting.ForExtension(extension);
+                Editor.IsReadOnly = _encoding is null;
+                _showHex = false;
+                _showingSearchExcerpt = showExcerpt;
+                _hexPreview = null;
+                _binarySummary = null;
+                if (!showExcerpt && _encoding is null && Analyzer.IsWindowsBinaryPath(file.RelativePath))
+                {
+                    _hexPreview = preview.Text;
+                    var recovery = Analyzer.CanRecover(_workspace, file)
+                        ? "Select Recover C# to decompile the .NET assembly."
+                        : Analyzer.CanDecompileNative(_workspace, file)
+                            ? "Select Native code to generate C-like pseudocode with Ghidra."
+                            : "This build has no code recovery action for this file.";
+                    var appCode = _appCode is null ? "" : "\r\nSelect App code to open the packaged application JavaScript.";
+                    var kind = extension.Equals(".node", StringComparison.OrdinalIgnoreCase) ? "Native Node.js add-on" : "Compiled Windows file";
+                    _binarySummary = $"{kind} · {Path.GetFileName(file.RelativePath)}\r\n\r\n" +
+                        $"Saved at\r\n{_workspace.OriginalPath(file)}\r\n\r\n{recovery}{appCode}\r\n\r\nSelect Show hex to inspect the file bytes.";
+                }
+                Editor.Text = _binarySummary ?? preview.Text;
+                Editor.Document.UndoStack.ClearAll();
+                Editor.ScrollToHome();
+                Editor.Visibility = Visibility.Visible;
+                DropTarget.Visibility = Visibility.Collapsed;
+                DocumentName.ToolTip = _workspace.CurrentPath(file);
+                SelectTreeNode(file);
+                UpdateControls();
+            }
+            finally { _changingEditor = false; }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            SelectTreeNode(_document);
+            SetStatus("Could not preview the file. " + error.Message, isError: true);
+        }
+    }
+
+    private void ResetEditor()
+    {
+        _document = null;
+        _encoding = null;
+        _hexPreview = null;
+        _binarySummary = null;
+        _showHex = false;
+        _showingSearchExcerpt = false;
+        _dirty = false;
+        _search.Close();
+        Editor.Visibility = Visibility.Collapsed;
+        DropTarget.Visibility = Visibility.Visible;
+        Editor.Text = "";
+        DocumentName.ToolTip = null;
+        UpdateControls();
+    }
+
+    private void Editor_Changed(object? sender, EventArgs e)
+    {
+        if (_changingEditor || _document is null || _encoding is null) return;
+        _dirty = true;
+        UpdateDocumentLabel();
+        SaveButton.IsEnabled = _operation is null && !_saving;
+    }
+
+    private async void Save_Click(object sender, RoutedEventArgs e) => await SaveAsync();
+
+    private async Task<bool> SaveAsync()
+    {
+        if (!_dirty) return true;
+        if (_workspace is null || _document is null || _encoding is null || _operation is not null || _saving) return false;
+        _saving = true;
+        Editor.IsReadOnly = true;
+        UpdateControls();
+        try
+        {
+            var path = await _workspace.SaveCopyAsync(_document, Editor.Text, _encoding);
+            _dirty = false;
+            SetStatus("Saved copy · " + path);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or EncoderFallbackException)
+        {
+            SetStatus("Could not save the copy. " + error.Message, isError: true);
+            return false;
+        }
+        finally
+        {
+            _saving = false;
+            Editor.IsReadOnly = _encoding is null;
+            UpdateControls();
+        }
+    }
+
+    private async Task<bool> ConfirmEditsAsync()
+    {
+        if (!_dirty) return true;
+        var choice = MessageBox.Show(this, "Save a copy of your changes before continuing?", "Unsaved changes",
+            MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Yes);
+        if (choice == MessageBoxResult.Yes) return await SaveAsync();
+        if (choice == MessageBoxResult.No) return true;
+        return false;
+    }
+
+    private async void Export_Click(object sender, RoutedEventArgs e) => await ExportAsync();
+
+    private async Task ExportAsync()
+    {
+        if (_workspace is null || _operation is not null || _files.Count == 0 || !await ConfirmEditsAsync()) return;
+        var dialog = new OpenFolderDialog { Title = "Choose a destination for the exported copies" };
+        if (dialog.ShowDialog(this) != true) return;
+        using var operation = BeginOperation("Exporting workspace files…");
+        try
+        {
+            var destination = await _workspace.ExportAsync(dialog.FolderName, operation.Token);
+            SetStatus("Exported to " + destination);
+        }
+        catch (OperationCanceledException) { SetStatus("Export canceled."); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        { SetStatus("Could not export. " + error.Message, isError: true); }
+        finally { EndOperation(); }
+    }
+
+    private void Folder_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workspace is null) return;
+        try
+        {
+            var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"));
+            start.ArgumentList.Add(_workspace.Root);
+            Process.Start(start)?.Dispose();
+        }
+        catch (Win32Exception error) { SetStatus(error.Message, isError: true); }
+    }
+
+    private async void Recover_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workspace is not { } workspace || _document is not { } file || _operation is not null) return;
+        using var operation = BeginOperation("Recovering C# with ILSpy…");
+        try
+        {
+            var previous = _files.Select(item => item.RelativePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            await Task.Run(() => _analyzer.RecoverAsync(workspace, file, operation.Token), operation.Token);
+            FilterBox.Clear();
+            RefreshWorkspace();
+            var recovered = _files.FirstOrDefault(item => !previous.Contains(item.RelativePath) &&
+                Path.GetExtension(item.RelativePath).Equals(".cs", StringComparison.OrdinalIgnoreCase));
+            if (recovered is not null) await LoadAsync(recovered);
+            SetStatus("Recovered C# files are in the file tree.");
+        }
+        catch (OperationCanceledException) { SetStatus("C# recovery canceled."); }
+        catch (Exception error) { SetStatus("Could not recover C#. " + error.Message, isError: true); }
+        finally { EndOperation(); }
+    }
+
+    private async void Native_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workspace is not { } workspace || _operation is not null || !await ConfirmEditsAsync()) return;
+        using var operation = BeginOperation("Analyzing native code with Ghidra…");
+        try
+        {
+            var output = await _analyzer.DecompileNativeAsync(workspace, _document, operation.Token);
+            FilterBox.Clear();
+            RefreshWorkspace();
+            await LoadAsync(output);
+            SetStatus("Ghidra pseudocode is in the file tree.");
+        }
+        catch (OperationCanceledException) { SetStatus("Native analysis canceled."); }
+        catch (Exception error) { SetStatus("Could not recover native code. " + error.Message, isError: true); }
+        finally { EndOperation(); }
+    }
+
+    private async void Format_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workspace is not { } workspace || _document is not { } file || _operation is not null) return;
+        using var operation = BeginOperation("Formatting with Prettier…");
+        try
+        {
+            var path = workspace.CurrentPath(file);
+            var original = _encoding is null ? await File.ReadAllTextAsync(path, operation.Token) : Editor.Text;
+            var formatted = await _analyzer.FormatAsync(path, original, operation.Token);
+            _encoding ??= new UTF8Encoding(false);
+            _showingSearchExcerpt = false;
+            Editor.Text = formatted;
+            _dirty = true;
+            SetStatus("Formatted in the editor. Select Save copy to keep it.");
+        }
+        catch (OperationCanceledException) { SetStatus("Formatting canceled."); }
+        catch (Exception error) { SetStatus("Could not format the file. " + error.Message, isError: true); }
+        finally { EndOperation(); }
+    }
+
+    private async void Scan_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workspace is not { } workspace || _operation is not null) return;
+        using var operation = BeginOperation("ScanCode is checking the extracted files…");
+        try
+        {
+            var count = await Task.Run(() => _analyzer.ScanLicensesAsync(workspace, operation.Token), operation.Token);
+            _scanCompleted = true;
+            RefreshLicenses();
+            SetStatus($"ScanCode found {count:N0} license matches.");
+        }
+        catch (OperationCanceledException) { SetStatus("License scan canceled."); }
+        catch (Exception error) { SetStatus("Could not complete ScanCode. " + error.Message, isError: true); }
+        finally { EndOperation(); }
+    }
+
+    private async void Search_Click(object sender, RoutedEventArgs e) => await SearchWorkspaceAsync();
+
+    private async void SearchQuery_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        await SearchWorkspaceAsync();
+    }
+
+    private async Task SearchWorkspaceAsync()
+    {
+        if (_workspace is not { } workspace || _operation is not null || _saving || _navigating) return;
+        var query = SearchQuery.Text;
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            SearchSummary.Text = "Enter the text you want to find.";
+            return;
+        }
+
+        var matchCase = SearchMatchCase.IsChecked == true;
+        var ignoreSpaces = SearchIgnoreSpaces.IsChecked == true;
+        var files = _files;
+        var draft = _dirty ? Editor.Text : null;
+        var selectedFile = _document;
+        SearchResults.ItemsSource = null;
+        SearchSummary.Text = "Searching recovered text files…";
+        using var operation = BeginOperation("Searching the workspace…");
+        try
+        {
+            var result = await Task.Run(() => WorkspaceSearch.FindAsync(workspace, files, query, matchCase, operation.Token, selectedFile, draft, ignoreSpaces),
+                operation.Token);
+            SearchResults.ItemsSource = result.Hits;
+            SearchResults.SelectedIndex = result.Hits.Count > 0 ? 0 : -1;
+            SearchSummary.Text = $"{result.MatchingLines:N0} matching lines in {result.MatchedFiles:N0} files" +
+                (matchCase ? " · Case-sensitive" : "") +
+                (result.MatchingLines > result.Hits.Count ? $" · Showing the first {result.Hits.Count:N0}" : "") +
+                (result.UnreadableFiles > 0 ? $" · {result.UnreadableFiles:N0} files could not be read" : "");
+            SetStatus("Workspace search complete.");
+        }
+        catch (OperationCanceledException) { SearchSummary.Text = "Search canceled."; SetStatus("Workspace search canceled."); }
+        catch (Exception error) { SearchSummary.Text = "Search could not finish."; SetStatus(error.Message, isError: true); }
+        finally { EndOperation(); }
+    }
+
+    private void SearchResults_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (OpenMatchButton is not null) OpenMatchButton.IsEnabled = _operation is null && SearchResults.SelectedItem is WorkspaceSearchHit;
+    }
+
+    private async void SearchResults_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        await OpenSearchMatchAsync();
+    }
+
+    private async void SearchResults_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source &&
+            ItemsControl.ContainerFromElement(SearchResults, source) is ListBoxItem { Content: WorkspaceSearchHit hit })
+            await NavigateAsync(hit.File, hit.Line, revealInTree: true, hit: hit);
+    }
+    private async void OpenMatch_Click(object sender, RoutedEventArgs e) => await OpenSearchMatchAsync();
+
+    private async Task OpenSearchMatchAsync()
+    {
+        if (SearchResults.SelectedItem is WorkspaceSearchHit hit)
+            await NavigateAsync(hit.File, hit.Line, revealInTree: true, hit: hit);
+    }
+
+    private void RefreshLicenses()
+    {
+        if (_workspace is not { } workspace) return;
+        _licenseComponents = LicenseCatalog.Group(workspace.Licenses);
+        ShowLicenseScope();
+    }
+
+    private void LicenseScope_Changed(object sender, RoutedEventArgs e)
+    {
+        if (LicenseList is not null) ShowLicenseScope();
+    }
+
+    private void ShowLicenseScope()
+    {
+        if (_workspace is not { } workspace) return;
+        var custom = CustomLicenses.IsChecked == true;
+        var components = _licenseComponents.Where(component => component.IsApplication == custom).ToList();
+        LicenseList.ItemsSource = components;
+        var declared = workspace.Licenses.FirstOrDefault(finding => finding.Engine == "Package declaration" &&
+            finding.RelativePath.Equals(_appManifest?.RelativePath, StringComparison.OrdinalIgnoreCase));
+        AppLicense.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
+        AppLicense.Text = declared is null ? "App-wide license · Unknown" : $"App manifest declares {declared.Title}";
+        ManifestButton.Visibility = custom && _appManifest is not null ? Visibility.Visible : Visibility.Collapsed;
+        LicenseSummary.Text = components.Count == 0
+            ? custom ? "No license evidence was identified for the app’s own code."
+                : "No bundled notices found" + (_scanCompleted ? " by ScanCode." : " in the recovered files.")
+            : $"{components.Count:N0} component groups · {components.SelectMany(component => component.Evidence).Select(finding => finding.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count():N0} evidence files";
+        LicenseList.SelectedIndex = components.Count == 0 ? -1 : 0;
+    }
+
+    private void License_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var component = LicenseList.SelectedItem as LicenseComponent;
+        FindingPanel.Visibility = component is null ? Visibility.Collapsed : Visibility.Visible;
+        _componentCode = component?.SourceRoot is { } root && _workspace is not null
+            ? LicenseCatalog.FindSource(_workspace, _files, root) : null;
+        ComponentCodeButton.ToolTip = _componentCode?.RelativePath ?? "No recovered source file is linked to this component.";
+        ComponentCodeButton.IsEnabled = _componentCode is not null && _operation is null;
+        EvidenceList.ItemsSource = component?.Evidence;
+        EvidenceList.SelectedIndex = component is null ? -1 : 0;
+    }
+
+    private void Evidence_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var finding = EvidenceList.SelectedItem as LicenseFinding;
+        FindingSource.Text = finding is null ? "" : $"{finding.Engine} · line {finding.Line}";
+        FindingText.Text = finding?.Evidence ?? "";
+        var file = _files.FirstOrDefault(item => item.RelativePath.Equals(finding?.RelativePath, StringComparison.OrdinalIgnoreCase));
+        FindingPath.Text = file is not null ? _workspace?.OriginalPath(file) ?? "" : "";
+        FindingPath.ToolTip = FindingPath.Text;
+        EvidenceButton.IsEnabled = file is not null && _operation is null;
+    }
+
+    private async void License_DoubleClick(object sender, MouseButtonEventArgs e) => await OpenEvidenceAsync();
+    private async void Evidence_Click(object sender, RoutedEventArgs e) => await OpenEvidenceAsync();
+
+    private async Task OpenEvidenceAsync()
+    {
+        if (_operation is not null || EvidenceList.SelectedItem is not LicenseFinding finding) return;
+        var file = _files.FirstOrDefault(item => item.RelativePath.Equals(finding.RelativePath, StringComparison.OrdinalIgnoreCase));
+        await OpenLinkedFileAsync(file, finding.Line);
+    }
+
+    private async void ComponentCode_Click(object sender, RoutedEventArgs e) => await OpenLinkedFileAsync(_componentCode);
+    private async void AppCode_Click(object sender, RoutedEventArgs e) => await OpenLinkedFileAsync(_appCode);
+    private async void Manifest_Click(object sender, RoutedEventArgs e) => await OpenLinkedFileAsync(_appManifest);
+
+    private async Task OpenLinkedFileAsync(WorkspaceFile? file, int? line = null)
+    {
+        if (file is not null) await NavigateAsync(file, line, revealInTree: true);
+    }
+
+    private void Hex_Click(object sender, RoutedEventArgs e)
+    {
+        if (_operation is not null || _hexPreview is null) return;
+        _showHex = !_showHex;
+        Editor.Text = _showHex ? _hexPreview : _binarySummary;
+        Editor.ScrollToHome();
+        UpdateControls();
+    }
+
+    private void Report_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReportList.SelectedItem is AnalysisReport report) ReportText.Text = report.Text;
+    }
+
+    private CancellationTokenSource BeginOperation(string status)
+    {
+        _operation = new CancellationTokenSource();
+        SetStatus(status);
+        UpdateControls();
+        return _operation;
+    }
+
+    private void EndOperation()
+    {
+        _operation = null;
+        UpdateControls();
+        if (_closePending)
+        {
+            _closePending = false;
+            Dispatcher.InvokeAsync(Close);
+        }
+    }
+
+    private void Cancel_Click(object sender, RoutedEventArgs e)
+    {
+        _operation?.Cancel();
+        SetStatus("Canceling…");
+    }
+
+    private async void Window_Closing(object? sender, CancelEventArgs e)
+    {
+        if (_allowClose) return;
+        if (_operation is not null)
+        {
+            e.Cancel = true;
+            _closePending = true;
+            _operation.Cancel();
+            return;
+        }
+        if (!_dirty && !_saving) return;
+        e.Cancel = true;
+        if (_saving || !await ConfirmEditsAsync()) return;
+        _allowClose = true;
+        await Dispatcher.InvokeAsync(Close);
+    }
+
+    private void UpdateControls()
+    {
+        var available = _operation is null && !_saving;
+        OpenButton.IsEnabled = DropOpenButton.IsEnabled = PasteButton.IsEnabled = available;
+        FolderButton.IsEnabled = available && _workspace is not null;
+        ExportButton.IsEnabled = available && _files.Count > 0;
+        SaveButton.IsEnabled = available && _dirty && _encoding is not null;
+        ScanButton.IsEnabled = available && _files.Count > 0 && Analyzer.CanScanLicenses;
+        SearchButton.IsEnabled = available && _files.Count > 0;
+        OpenMatchButton.IsEnabled = available && SearchResults.SelectedItem is WorkspaceSearchHit;
+        ManifestButton.IsEnabled = available && _appManifest is not null;
+        ScanButton.ToolTip = Analyzer.CanScanLicenses ? "Match license text in the recovered files" : "Install the optional ScanCode Toolkit to enable this scan";
+        FileTree.IsEnabled = available;
+        EvidenceButton.IsEnabled = available && EvidenceList.SelectedItem is LicenseFinding;
+        ComponentCodeButton.IsEnabled = available && _componentCode is not null;
+        AppCodeButton.Visibility = _appCode is null ? Visibility.Collapsed : Visibility.Visible;
+        AppCodeButton.IsEnabled = available && _appCode?.RelativePath != _document?.RelativePath;
+        HexButton.Visibility = _hexPreview is null ? Visibility.Collapsed : Visibility.Visible;
+        HexButton.IsEnabled = available;
+        HexButton.Content = _showHex ? "Hide hex" : "Show hex";
+        Editor.IsReadOnly = !available || _encoding is null;
+        RecoverButton.Visibility = _workspace is not null && _document is not null && Analyzer.CanRecover(_workspace, _document)
+            ? Visibility.Visible : Visibility.Collapsed;
+        RecoverButton.IsEnabled = available;
+        NativeButton.Visibility = _workspace is not null && Analyzer.CanDecompileNative(_workspace, _document)
+            ? Visibility.Visible : Visibility.Collapsed;
+        NativeButton.IsEnabled = available;
+        FormatButton.Visibility = _document is not null && _document.Size <= 16 * 1024 * 1024 && Analyzer.CanFormat(_document.RelativePath)
+            ? Visibility.Visible : Visibility.Collapsed;
+        FormatButton.IsEnabled = available;
+        CancelButton.Visibility = BusyBar.Visibility = _operation is null ? Visibility.Collapsed : Visibility.Visible;
+        UpdateDocumentLabel();
+    }
+
+    private void UpdateDocumentLabel()
+    {
+        DocumentName.Text = _document is null ? "Editor" : Path.GetFileName(_document.RelativePath) + (_dirty ? "  •" : "");
+        EditorMode.Text = _document is null ? "" : _hexPreview is not null ? "Compiled file" : _encoding is null ? "Read-only preview" :
+            _workspace?.CurrentPath(_document) != _workspace?.OriginalPath(_document) ? "Editing copy" : "Workspace editor";
+    }
+
+    private void SetStatus(string text, bool isError = false)
+    {
+        StatusText.Text = text;
+        StatusText.ToolTip = text;
+        StatusText.Foreground = (Brush)FindResource(isError ? "ErrorBrush" : "MutedBrush");
+    }
+}
+
+public sealed class FileNode(string name, FileNode? parent, WorkspaceFile? file) : INotifyPropertyChanged
+{
+    private bool _expanded;
+    private bool _selected;
+    public string Name { get; } = name;
+    public FileNode? Parent { get; } = parent;
+    public WorkspaceFile? File { get; } = file;
+    public List<FileNode> Children { get; } = [];
+    public string Icon => File is null ? "\uE8B7" : "\uE8A5";
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public override string ToString() => Name;
+
+    public bool Expanded { get => _expanded; set => Set(ref _expanded, value); }
+    public bool Selected { get => _selected; set => Set(ref _selected, value); }
+
+    private void Set(ref bool target, bool value, [CallerMemberName] string? name = null)
+    {
+        if (target == value) return;
+        target = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+
+    internal void Sort()
+    {
+        Children.Sort((left, right) => (left.File is null) == (right.File is null)
+            ? StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name) : left.File is null ? -1 : 1);
+        foreach (var child in Children) child.Sort();
+    }
+}

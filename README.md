@@ -1,0 +1,51 @@
+# EXE Workbench V2
+
+In File Explorer, double-click **Open EXE Workbench.cmd** in the project folder to launch the published app.
+
+Open an EXE, DLL, MSI, ZIP, CAB, 7Z, or ASAR by browsing, dropping it onto the window, or copying it in Explorer and selecting **Paste file**. Analysis runs locally and reads the file as data.
+
+1. Use **Files** to browse recovered source and extracted installer files. Select a file to preview it.
+2. For a .NET DLL or launcher inside an installer, select it and choose **Recover C#**. For a .NET EXE or DLL opened directly, the app does this automatically.
+3. Open **Licenses** and choose **Custom code** for the app’s own license evidence or **Third-party & other** for bundled runtimes, dependencies, and installer notices. Select an evidence row for its saved path and excerpt. **Open license** opens that file at the finding. **Open source** opens a recovered source file from the same component when available. **Scan with ScanCode** adds evidence and **Details** shows analysis metadata.
+4. Edit a text file and choose **Save copy**. **Export files** creates a new folder containing the recovered files, with your saved edits applied. **Workspace** opens the local folder where the app keeps the recovered files and edited copies.
+5. Use **App code** to open the packaged Electron entry point. Select a native EXE, DLL, or Windows `.node` add-on and use **Native code** for up to 60 Ghidra pseudocode functions, or **Show hex** to inspect its bytes. Select **Format code** for supported JavaScript, TypeScript, JSON, HTML, or CSS.
+6. Press **Ctrl+F** to search across recovered text, including saved copies and the open editor’s draft. Click a match to open its file at the matching line. Turn off **Match case** to include other capitalizations and turn on **Ignore spaces** to include variations such as `FinalRound AI` and `Final Round AI`. Large-file matches open as read-only excerpts. Workbench displays the first 1,000 matching lines. **Ctrl+Shift+F** searches the current file.
+
+## Supported inputs
+
+| Input | Result |
+| --- | --- |
+| Managed .NET EXE or DLL | Decompiled C# project, with resources supported by ILSpy |
+| .NET app launcher | Decompiled companion DLL when a matching DLL and runtime configuration or dependency file are present |
+| .NET single-file bundle | Bundled files and decompiled entry assembly when it can be identified |
+| MSI with embedded cabinet | Installer streams, embedded cabinet files, and available license dialog text. File table names are used when available. |
+| NSIS and self-extracting archives | Files and nested 7Z, ZIP, MSI, CAB, or ASAR payloads where supported |
+| PE with embedded installers | Recognized archives in Windows RCDATA resources, including VirtualBox MSI and CAB payloads |
+| Inno Setup | Supported versions from innoextract and Inno Unpacker, including the tested 6.4 format |
+| Electron | Packaged JavaScript and resources from unpacked folders or ASAR files |
+| Native EXE or DLL | Available PE metadata and on-demand Ghidra pseudocode |
+| PyInstaller | Top-level package members, marshaled application bytecode, and the original PYZ archive |
+
+Generated C# and C-like pseudocode can differ from the original source. The workspace lives under `%LOCALAPPDATA%\ExeWorkbench\Workspaces`. Standard archives have limits of 15,000 entries, 512 MiB per member and 1 GiB of extracted files. Inno Unpacker supports up to 50,000 entries and 2 GiB. Recursive extraction is bounded by depth, workspace size, and package count. The REA certificate reader accepts inputs up to 512 MiB. The editor supports editing files up to 4 MiB and shows a read-only prefix for larger text files.
+
+## Build locally
+
+The published x64 EXE runs with the .NET 10 Desktop Runtime. The SDK is required to build.
+
+```powershell
+dotnet publish ./src/ExeWorkbench/ExeWorkbench.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=embedded -o ./artifacts/ExeWorkbench-v2.3.1-win-x64
+```
+
+Install [7-Zip](https://www.7-zip.org/) for archive and MSI extraction. The other tools can be installed per user. ScanCode needs Python, and the setup places a compatible Node.js build alongside REA. Basic .NET decompilation, available installer extraction, and notice discovery also work with the optional report engines absent.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ./tools/Install-Engines.ps1
+```
+
+The integrations use [ILSpy](https://github.com/icsharpcode/ILSpy), [AvalonEdit](https://github.com/icsharpcode/AvalonEdit), [REA](https://github.com/morluto/rea), [Detect It Easy](https://github.com/horsicq/Detect-It-Easy), [7-Zip](https://github.com/ip7z/7zip), [innoextract](https://github.com/dscharrer/innoextract), and [ScanCode Toolkit](https://github.com/aboutcode-org/scancode-toolkit). The setup script downloads dependencies. Opening and scanning a file does not upload it.
+
+V2 adds [Inno Unpacker](https://github.com/jrathlev/InnoUnpacker-Windows-GUI), [Electron ASAR](https://github.com/electron/asar), [Prettier](https://github.com/prettier/prettier), [pefile](https://github.com/erocarrera/pefile), [Ghidra](https://github.com/NationalSecurityAgency/ghidra), and [PyInstaller Extractor](https://github.com/extremecoders-re/pyinstxtractor). The setup process installs a local JDK for Ghidra.
+
+## Verify
+
+Run `./tests/Smoke/Test-Workspace.ps1` with the local engines installed. It builds the sample .NET app and an MSI fixture, then checks EXE and DLL recovery, bundle extraction, MSI file naming, license evidence, archive path containment, and saving and exporting edits.
