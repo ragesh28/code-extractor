@@ -24,6 +24,7 @@ public sealed class AnalysisWorkspace(string source, string root)
     public string Format { get; internal set; } = "Unrecognized";
     public string Fingerprint { get; internal set; } = "";
     public long SourceSize { get; internal set; }
+    public bool RestoredEdits { get; internal set; }
     public List<AnalysisReport> Reports { get; } = [];
     public List<LicenseFinding> Licenses { get; } = [];
     public List<string> Notes { get; } = [];

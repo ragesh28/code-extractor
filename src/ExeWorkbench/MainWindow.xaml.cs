@@ -187,7 +187,9 @@ public partial class MainWindow : Window
                           _files.FirstOrDefault(file => Path.GetExtension(file.RelativePath).Equals(".txt", StringComparison.OrdinalIgnoreCase)) ??
                           _files.FirstOrDefault(file => Path.GetExtension(file.RelativePath).Equals(".js", StringComparison.OrdinalIgnoreCase));
             if (initial is not null) await LoadAsync(initial);
-            SetStatus($"{workspace.Format} · {_files.Count:N0} files" + (workspace.Notes.Count > 0 ? " · See Details for analysis notes" : ""));
+            SetStatus($"{workspace.Format} · {_files.Count:N0} files" +
+                (workspace.RestoredEdits ? " · Saved edits restored" : "") +
+                (workspace.Notes.Count > 0 ? " · See Details for analysis notes" : ""));
         }
         catch (OperationCanceledException) { SetStatus("Analysis canceled."); }
         catch (Exception error) { SetStatus("Could not open the file. " + error.Message, isError: true); }

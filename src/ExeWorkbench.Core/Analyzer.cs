@@ -18,16 +18,26 @@ public sealed class Analyzer
             throw new ArgumentException("Choose a Windows EXE, DLL, NODE, MSI, ZIP, CAB, 7Z, or ASAR file.", nameof(source));
         if (!File.Exists(source)) throw new FileNotFoundException("The selected file is unavailable.", source);
 
+        progress?.Report("Checking for a saved workspace…");
+        await using var sourceLock = File.OpenRead(source);
+        var sourceSize = sourceLock.Length;
+        var fingerprint = Convert.ToHexStringLower(await SHA256.HashDataAsync(sourceLock, cancellationToken));
+        var companion = ManagedReader.FindCompanion(source);
+        var companionFingerprint = companion is null ? null : await WorkspaceHistory.HashAsync(companion, cancellationToken);
+        if (companion is null || companionFingerprint is not null)
+        {
+            var previous = await WorkspaceHistory.ReopenAsync(source, fingerprint, companionFingerprint, sourceSize, cancellationToken);
+            if (previous is not null) return previous;
+        }
+
         var workspace = new AnalysisWorkspace(source, WorkspacePaths.NewWorkspace());
         Directory.CreateDirectory(workspace.FilesRoot);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report("Reading the file…");
-            // Keep the input open for read sharing only, so the fingerprint and tools see the same bytes.
-            await using var sourceLock = File.OpenRead(source);
-            workspace.SourceSize = sourceLock.Length;
-            workspace.Fingerprint = Convert.ToHexStringLower(await SHA256.HashDataAsync(sourceLock, cancellationToken));
+            workspace.SourceSize = sourceSize;
+            workspace.Fingerprint = fingerprint;
             var architecture = ManagedReader.GetPeArchitecture(source);
             string? assembly = null;
             var detection = ExternalTools.DetectItEasy is { } die
@@ -54,7 +64,7 @@ public sealed class Analyzer
                 catch (Exception error) when (IsToolFailure(error) || error is BadImageFormatException or ArgumentException)
                 { workspace.Notes.Add("Could not read the .NET bundle: " + error.Message); }
 
-                if (workspace.Format == "Unrecognized" && ManagedReader.FindCompanion(source) is { } companion)
+                if (workspace.Format == "Unrecognized" && companion is not null)
                 {
                     workspace.Format = ".NET launcher with companion DLL";
                     assembly = companion;
@@ -126,6 +136,14 @@ public sealed class Analyzer
                 if (note is not null) workspace.Notes.Add(note);
             }
             workspace.Licenses.AddRange(await noticesTask);
+            try
+            {
+                await WorkspaceHistory.RestoreLegacyEditsAsync(workspace, cancellationToken);
+                if (companion is null || companionFingerprint is not null)
+                    await WorkspaceHistory.SaveAsync(workspace, companionFingerprint, cancellationToken);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            { workspace.Notes.Add("Saved workspace history: " + error.Message); }
             return workspace;
         }
         catch
