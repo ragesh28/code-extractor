@@ -42,6 +42,7 @@ public partial class MainWindow : Window
     private bool _allowClose;
     private bool _closePending;
     private bool _scanCompleted;
+    private bool _searchSubmitted;
 
     public MainWindow()
     {
@@ -156,6 +157,7 @@ public partial class MainWindow : Window
             var workspace = await Task.Run(() => _analyzer.AnalyzeAsync(path, progress, operation.Token), operation.Token);
             _workspace = workspace;
             _scanCompleted = false;
+            _searchSubmitted = false;
             SearchResults.ItemsSource = null;
             SearchSummary.Text = "Search all recovered text files.";
             ResetEditor();
@@ -515,6 +517,11 @@ public partial class MainWindow : Window
 
     private async void Search_Click(object sender, RoutedEventArgs e) => await SearchWorkspaceAsync();
 
+    private async void SearchOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_searchSubmitted) await SearchWorkspaceAsync();
+    }
+
     private async void SearchQuery_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Enter) return;
@@ -537,6 +544,7 @@ public partial class MainWindow : Window
         var files = _files;
         var draft = _dirty ? Editor.Text : null;
         var selectedFile = _document;
+        _searchSubmitted = true;
         SearchResults.ItemsSource = null;
         SearchSummary.Text = "Searching recovered text files…";
         using var operation = BeginOperation("Searching the workspace…");
@@ -548,6 +556,7 @@ public partial class MainWindow : Window
             SearchResults.SelectedIndex = result.Hits.Count > 0 ? 0 : -1;
             SearchSummary.Text = $"{result.MatchingLines:N0} matching lines in {result.MatchedFiles:N0} files" +
                 (matchCase ? " · Case-sensitive" : "") +
+                (ignoreSpaces ? " · Ignoring spaces" : "") +
                 (result.MatchingLines > result.Hits.Count ? $" · Showing the first {result.Hits.Count:N0}" : "") +
                 (result.UnreadableFiles > 0 ? $" · {result.UnreadableFiles:N0} files could not be read" : "");
             SetStatus("Workspace search complete.");
@@ -720,6 +729,7 @@ public partial class MainWindow : Window
         SaveButton.IsEnabled = available && _dirty && _encoding is not null;
         ScanButton.IsEnabled = available && _files.Count > 0 && Analyzer.CanScanLicenses;
         SearchButton.IsEnabled = available && _files.Count > 0;
+        SearchMatchCase.IsEnabled = SearchIgnoreSpaces.IsEnabled = available;
         OpenMatchButton.IsEnabled = available && SearchResults.SelectedItem is WorkspaceSearchHit;
         ManifestButton.IsEnabled = available && _appManifest is not null;
         ScanButton.ToolTip = Analyzer.CanScanLicenses ? "Match license text in the recovered files" : "Install the optional ScanCode Toolkit to enable this scan";

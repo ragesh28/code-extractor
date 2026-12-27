@@ -197,8 +197,10 @@
                                      KeyDown="SearchQuery_KeyDown" VerticalContentAlignment="Center"/>
                         </DockPanel>
                         <WrapPanel Grid.Row="1" Margin="0,8,0,0">
-                            <CheckBox x:Name="SearchMatchCase" Content="Match case" Foreground="{StaticResource TextBrush}" Margin="0,0,12,4"/>
+                            <CheckBox x:Name="SearchMatchCase" Content="Match case" Checked="SearchOption_Changed" Unchecked="SearchOption_Changed"
+                                      Foreground="{StaticResource TextBrush}" Margin="0,0,12,4"/>
                             <CheckBox x:Name="SearchIgnoreSpaces" Content="Ignore spaces" Foreground="{StaticResource TextBrush}"
+                                      Checked="SearchOption_Changed" Unchecked="SearchOption_Changed"
                                       ToolTip="Match both FinalRound AI and Final Round AI" Margin="0,0,0,4"/>
                         </WrapPanel>
                         <TextBlock Grid.Row="2" x:Name="SearchSummary" Text="Search all recovered text files."
