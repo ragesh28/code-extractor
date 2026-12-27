@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -134,7 +135,8 @@ public partial class MainWindow : Window
             case Key.O: e.Handled = true; await BrowseAsync(); break;
             case Key.S: e.Handled = true; await SaveAsync(); break;
             case Key.E: e.Handled = true; await ExportAsync(); break;
-            case Key.V when !Editor.IsKeyboardFocusWithin && !FilterBox.IsKeyboardFocusWithin && !SearchQuery.IsKeyboardFocusWithin:
+            case Key.V when !Editor.IsKeyboardFocusWithin && !FilterBox.IsKeyboardFocusWithin &&
+                !SearchQuery.IsKeyboardFocusWithin && !ReplacementText.IsKeyboardFocusWithin:
                 e.Handled = true;
                 await PasteAsync();
                 break;
@@ -561,6 +563,49 @@ public partial class MainWindow : Window
 
     private async void Search_Click(object sender, RoutedEventArgs e) => await SearchWorkspaceAsync();
 
+    private async void ReplaceAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workspace is not { } workspace || _operation is not null || _saving || _navigating) return;
+        var query = SearchQuery.Text;
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            SearchSummary.Text = "Enter the text to replace.";
+            return;
+        }
+
+        if (_dirty)
+        {
+            var answer = MessageBox.Show(this, "Save the open file’s edits before replacing text in the workspace?",
+                "Unsaved changes", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (answer != MessageBoxResult.Yes || !await SaveAsync()) return;
+        }
+
+        var replacement = ReplacementText.Text;
+        var matchCase = SearchMatchCase.IsChecked == true;
+        var ignoreSpaces = SearchIgnoreSpaces.IsChecked == true;
+        _searchSubmitted = false;
+        SearchResults.ItemsSource = null;
+        SearchSummary.Text = "Applying replacements to edited copies…";
+        using var operation = BeginOperation("Replacing text in the workspace…");
+        try
+        {
+            var result = await Task.Run(() => WorkspaceSearch.ReplaceAllAsync(workspace, _files, query, replacement,
+                matchCase, ignoreSpaces, operation.Token));
+            SearchResults.ItemsSource = result.Files;
+            SearchResults.SelectedIndex = result.Files.Count > 0 ? 0 : -1;
+            if (_document is { } open && result.Files.Any(file => file.File.RelativePath.Equals(open.RelativePath, StringComparison.OrdinalIgnoreCase)))
+                await LoadAsync(open);
+            var count = result.Files.Sum(file => file.Count);
+            SearchSummary.Text = $"{count:N0} replacements in {result.Files.Count:N0} files" +
+                (result.Canceled ? " · Canceled" : "") +
+                (result.FailedFiles > 0 ? $" · {result.FailedFiles:N0} files could not be processed" : "");
+            SetStatus(result.FirstError ?? (count > 0 ? "Replacements saved in Edited copies." : SearchSummary.Text),
+                isError: result.FailedFiles > 0);
+        }
+        catch (Exception error) { SearchSummary.Text = "Replace could not finish."; SetStatus(error.Message, isError: true); }
+        finally { EndOperation(); }
+    }
+
     private async void SearchOption_Changed(object sender, RoutedEventArgs e)
     {
         if (_searchSubmitted) await SearchWorkspaceAsync();
@@ -596,12 +641,14 @@ public partial class MainWindow : Window
         {
             var result = await Task.Run(() => WorkspaceSearch.FindAsync(workspace, files, query, matchCase, operation.Token, selectedFile, draft, ignoreSpaces),
                 operation.Token);
-            SearchResults.ItemsSource = result.Hits;
+            var groups = new ListCollectionView(result.Hits.ToList());
+            groups.GroupDescriptions.Add(new PropertyGroupDescription(nameof(WorkspaceSearchHit.File)));
+            SearchResults.ItemsSource = groups;
             SearchResults.SelectedIndex = result.Hits.Count > 0 ? 0 : -1;
-            SearchSummary.Text = $"{result.MatchingLines:N0} matching lines in {result.MatchedFiles:N0} files" +
+            SearchSummary.Text = $"{result.Matches:N0} matches in {result.MatchedFiles:N0} files" +
                 (matchCase ? " · Case-sensitive" : "") +
                 (ignoreSpaces ? " · Ignoring spaces" : "") +
-                (result.MatchingLines > result.Hits.Count ? $" · Showing the first {result.Hits.Count:N0}" : "") +
+                (result.Matches > result.Hits.Count ? $" · Showing the first {result.Hits.Count:N0}" : "") +
                 (result.UnreadableFiles > 0 ? $" · {result.UnreadableFiles:N0} files could not be read" : "");
             SetStatus("Workspace search complete.");
         }
@@ -612,7 +659,7 @@ public partial class MainWindow : Window
 
     private void SearchResults_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (OpenMatchButton is not null) OpenMatchButton.IsEnabled = _operation is null && SearchResults.SelectedItem is WorkspaceSearchHit;
+        if (OpenMatchButton is not null) OpenMatchButton.IsEnabled = _operation is null && SearchResults.SelectedItem is WorkspaceSearchHit or WorkspaceReplacement;
     }
 
     private async void SearchResults_KeyDown(object sender, KeyEventArgs e)
@@ -625,15 +672,19 @@ public partial class MainWindow : Window
     private async void SearchResults_Click(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is DependencyObject source &&
-            ItemsControl.ContainerFromElement(SearchResults, source) is ListBoxItem { Content: WorkspaceSearchHit hit })
-            await NavigateAsync(hit.File, hit.Line, revealInTree: true, hit: hit);
+            ItemsControl.ContainerFromElement(SearchResults, source) is ListBoxItem item)
+            await OpenSearchResultAsync(item.Content);
     }
     private async void OpenMatch_Click(object sender, RoutedEventArgs e) => await OpenSearchMatchAsync();
 
-    private async Task OpenSearchMatchAsync()
+    private Task OpenSearchMatchAsync() => OpenSearchResultAsync(SearchResults.SelectedItem);
+
+    private async Task OpenSearchResultAsync(object? result)
     {
-        if (SearchResults.SelectedItem is WorkspaceSearchHit hit)
+        if (result is WorkspaceSearchHit hit)
             await NavigateAsync(hit.File, hit.Line, revealInTree: true, hit: hit);
+        else if (result is WorkspaceReplacement changed)
+            await NavigateAsync(changed.File, revealInTree: true);
     }
 
     private void RefreshLicenses()
@@ -785,8 +836,9 @@ public partial class MainWindow : Window
         ScanButton.Content = _licenseScan is null ? "Scan with ScanCode" : "Cancel scan";
         ScanStatus.Visibility = _licenseScan is null ? Visibility.Collapsed : Visibility.Visible;
         SearchButton.IsEnabled = available && _files.Count > 0;
+        ReplaceAllButton.IsEnabled = available && _files.Count > 0;
         SearchMatchCase.IsEnabled = SearchIgnoreSpaces.IsEnabled = available;
-        OpenMatchButton.IsEnabled = available && SearchResults.SelectedItem is WorkspaceSearchHit;
+        OpenMatchButton.IsEnabled = available && SearchResults.SelectedItem is WorkspaceSearchHit or WorkspaceReplacement;
         ManifestButton.IsEnabled = available && _appManifest is not null;
         MainPageButton.IsEnabled = available && _mainPage is not null;
         ScanButton.ToolTip = _licenseScan is not null ? "Stop the background license scan" :

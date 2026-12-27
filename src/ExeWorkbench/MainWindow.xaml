@@ -22,6 +22,23 @@
                 <TextBlock Text="{Binding Summary}" Foreground="{StaticResource MutedBrush}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
             </StackPanel>
         </DataTemplate>
+        <DataTemplate DataType="{x:Type core:WorkspaceSearchHit}">
+            <StackPanel Margin="0,1,0,4">
+                <TextBlock FontSize="11" ToolTip="{Binding Location}" Foreground="{StaticResource MutedBrush}">
+                    <Run Text="● " Foreground="{StaticResource AccentBrush}"/><Run Text="{Binding Line, Mode=OneWay}"/><Run Text=":"/><Run Text="{Binding Column, Mode=OneWay}"/>
+                </TextBlock>
+                <TextBlock FontFamily="Cascadia Mono, Consolas" TextTrimming="CharacterEllipsis" ToolTip="{Binding Excerpt}">
+                    <Run Text="{Binding BeforeMatch, Mode=OneWay}"/><Run Text="{Binding DisplayMatch, Mode=OneWay}"
+                         Background="{StaticResource AccentBrush}" Foreground="{StaticResource AccentTextBrush}" FontWeight="SemiBold"/><Run Text="{Binding AfterMatch, Mode=OneWay}"/>
+                </TextBlock>
+            </StackPanel>
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type core:WorkspaceReplacement}">
+            <StackPanel ToolTip="{Binding SavedPath}">
+                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Text="{Binding File.RelativePath}" Foreground="{StaticResource MutedBrush}" FontSize="11" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+        </DataTemplate>
         <Style TargetType="TreeViewItem">
             <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
             <Setter Property="IsExpanded" Value="{Binding Expanded, Mode=TwoWay}"/>
@@ -209,35 +226,46 @@
                 </TabItem>
                 <TabItem x:Name="SearchTab" Header="Search">
                     <Grid Margin="12,13">
-                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <DockPanel>
                             <Button DockPanel.Dock="Right" x:Name="SearchButton" Content="Search" Click="Search_Click" IsEnabled="False" Margin="6,0,0,0"/>
                             <TextBox x:Name="SearchQuery" AutomationProperties.Name="Search entire workspace" ToolTip="Search all recovered text files"
                                      KeyDown="SearchQuery_KeyDown" VerticalContentAlignment="Center"/>
                         </DockPanel>
-                        <WrapPanel Grid.Row="1" Margin="0,8,0,0">
+                        <StackPanel Grid.Row="1" Margin="0,8,0,0">
+                            <TextBlock Text="Replace with" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,0,0,3"/>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" x:Name="ReplaceAllButton" Content="Replace all" Click="ReplaceAll_Click" IsEnabled="False"
+                                        ToolTip="Apply to edited copies. An empty replacement removes the match." Margin="6,0,0,0"/>
+                                <TextBox x:Name="ReplacementText" AutomationProperties.Name="Replace with" VerticalContentAlignment="Center"/>
+                            </DockPanel>
+                        </StackPanel>
+                        <WrapPanel Grid.Row="2" Margin="0,8,0,0">
                             <CheckBox x:Name="SearchMatchCase" Content="Match case" Checked="SearchOption_Changed" Unchecked="SearchOption_Changed"
                                       Foreground="{StaticResource TextBrush}" Margin="0,0,12,4"/>
                             <CheckBox x:Name="SearchIgnoreSpaces" Content="Ignore spaces" Foreground="{StaticResource TextBrush}"
                                       Checked="SearchOption_Changed" Unchecked="SearchOption_Changed"
                                       ToolTip="Match both FinalRound AI and Final Round AI" Margin="0,0,0,4"/>
                         </WrapPanel>
-                        <TextBlock Grid.Row="2" x:Name="SearchSummary" Text="Search all recovered text files."
+                        <TextBlock Grid.Row="3" x:Name="SearchSummary" Text="Search all recovered text files."
                                    Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,8,0,8"/>
-                        <ListBox Grid.Row="3" x:Name="SearchResults" AutomationProperties.Name="Workspace search results"
+                        <ListBox Grid.Row="4" x:Name="SearchResults" AutomationProperties.Name="Workspace search results"
                                  KeyDown="SearchResults_KeyDown" PreviewMouseLeftButtonUp="SearchResults_Click"
                                  SelectionChanged="SearchResults_SelectionChanged">
-                            <ListBox.ItemTemplate>
-                                <DataTemplate>
-                                    <StackPanel Margin="0,2,0,4">
-                                        <TextBlock Text="{Binding Label}" ToolTip="{Binding Location}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="{Binding Excerpt}" FontFamily="Cascadia Mono, Consolas" TextTrimming="CharacterEllipsis"
-                                                   ToolTip="{Binding Excerpt}" Foreground="{StaticResource MutedBrush}"/>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
+                            <ListBox.GroupStyle>
+                                <GroupStyle>
+                                    <GroupStyle.HeaderTemplate>
+                                        <DataTemplate>
+                                            <DockPanel Margin="7,7,7,2" ToolTip="{Binding Name.RelativePath}">
+                                                <TextBlock DockPanel.Dock="Right" Text="{Binding ItemCount}" Foreground="{StaticResource MutedBrush}" Margin="8,0,0,0"/>
+                                                <TextBlock Text="{Binding Name.Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </GroupStyle.HeaderTemplate>
+                                </GroupStyle>
+                            </ListBox.GroupStyle>
                         </ListBox>
-                        <Button Grid.Row="4" x:Name="OpenMatchButton" Content="Open match" Click="OpenMatch_Click" IsEnabled="False"
+                        <Button Grid.Row="5" x:Name="OpenMatchButton" Content="Open result" Click="OpenMatch_Click" IsEnabled="False"
                                 HorizontalAlignment="Left" Margin="0,8,0,0"/>
                     </Grid>
                 </TabItem>

@@ -3,7 +3,10 @@ using System.Text;
 
 namespace ExeWorkbench.Core;
 
-public sealed record WorkspaceFile(string RelativePath, long Size);
+public sealed record WorkspaceFile(string RelativePath, long Size)
+{
+    public string Name => Path.GetFileName(RelativePath);
+}
 public sealed record FilePreview(string Text, Encoding? Encoding);
 public sealed record LicenseFinding(string Title, string RelativePath, int Line, string Evidence, string Engine)
 {
@@ -40,14 +43,23 @@ public sealed class AnalysisWorkspace(string source, string root)
         return File.Exists(editedPath) ? editedPath : OriginalPath(file);
     }
 
-    public async Task<string> SaveCopyAsync(WorkspaceFile file, string text, Encoding encoding)
+    public Task<string> SaveCopyAsync(WorkspaceFile file, string text, Encoding encoding) =>
+        SaveCopyAsync(file, async stream =>
+        {
+            await using var writer = new StreamWriter(stream, encoding, leaveOpen: true);
+            await writer.WriteAsync(text);
+        }, CancellationToken.None);
+
+    internal async Task<string> SaveCopyAsync(WorkspaceFile file, Func<Stream, Task> write, CancellationToken cancellationToken)
     {
         var destination = WorkspacePaths.Resolve(EditsRoot, file.RelativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            await File.WriteAllTextAsync(temporary, text, encoding);
+            await using (var output = WorkspacePaths.CreateFile(temporary))
+                await write(output);
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporary, destination, overwrite: true);
             return destination;
         }
