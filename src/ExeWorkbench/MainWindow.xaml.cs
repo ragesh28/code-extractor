@@ -10,7 +10,9 @@ using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using ExeWorkbench.Core;
+using ICSharpCode.AvalonEdit.Document;
 using ICSharpCode.AvalonEdit.Highlighting;
 using ICSharpCode.AvalonEdit.Search;
 using Microsoft.Win32;
@@ -22,6 +24,7 @@ public partial class MainWindow : Window
     private readonly Analyzer _analyzer = new();
     private readonly Dictionary<string, FileNode> _visibleFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly SearchPanel _search;
+    private readonly DispatcherTimer _autosaveTimer = new() { Interval = TimeSpan.FromMilliseconds(750) };
     private AnalysisWorkspace? _workspace;
     private IReadOnlyList<WorkspaceFile> _files = [];
     private WorkspaceFile? _document;
@@ -43,6 +46,7 @@ public partial class MainWindow : Window
     private bool _navigating;
     private bool _saving;
     private bool _dirty;
+    private bool _autosaveFailed;
     private bool _allowClose;
     private bool _closePending;
     private bool _scanCompleted;
@@ -56,6 +60,8 @@ public partial class MainWindow : Window
         Editor.TextArea.SelectionBrush = (Brush)FindResource("ActiveBrush");
         Editor.TextArea.SelectionForeground = (Brush)FindResource("TextBrush");
         _search = SearchPanel.Install(Editor);
+        _autosaveTimer.Tick += Autosave_Tick;
+        Editor.Document.UndoStack.PropertyChanged += EditorHistory_Changed;
         Loaded += async (_, _) =>
         {
             var args = Environment.GetCommandLineArgs();
@@ -334,6 +340,8 @@ public partial class MainWindow : Window
                 _document = file;
                 _encoding = preview.Encoding;
                 _dirty = false;
+                _autosaveFailed = false;
+                _autosaveTimer.Stop();
                 var extension = Path.GetExtension(file.RelativePath);
                 Editor.SyntaxHighlighting = _encoding is null ? null : DarkHighlighting.ForExtension(extension);
                 Editor.IsReadOnly = _encoding is null;
@@ -356,6 +364,7 @@ public partial class MainWindow : Window
                 }
                 Editor.Text = _binarySummary ?? preview.Text;
                 Editor.Document.UndoStack.ClearAll();
+                Editor.Document.UndoStack.MarkAsOriginalFile();
                 Editor.ScrollToHome();
                 Editor.Visibility = Visibility.Visible;
                 DropTarget.Visibility = Visibility.Collapsed;
@@ -381,6 +390,8 @@ public partial class MainWindow : Window
         _showHex = false;
         _showingSearchExcerpt = false;
         _dirty = false;
+        _autosaveFailed = false;
+        _autosaveTimer.Stop();
         _search.Close();
         Editor.Visibility = Visibility.Collapsed;
         DropTarget.Visibility = Visibility.Visible;
@@ -392,17 +403,69 @@ public partial class MainWindow : Window
     private void Editor_Changed(object? sender, EventArgs e)
     {
         if (_changingEditor || _document is null || _encoding is null) return;
-        _dirty = true;
+        _autosaveFailed = false;
+        UpdateEditorHistory();
+    }
+
+    private void EditorHistory_Changed(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_changingEditor || _document is null || _encoding is null) return;
+        if (e.PropertyName is nameof(UndoStack.IsOriginalFile) or nameof(UndoStack.CanUndo) or nameof(UndoStack.CanRedo))
+            UpdateEditorHistory();
+    }
+
+    private void UpdateEditorHistory()
+    {
+        _dirty = !Editor.Document.UndoStack.IsOriginalFile;
         UpdateDocumentLabel();
-        SaveButton.IsEnabled = _operation is null && !_saving;
+        UpdateEditButtons();
+        ScheduleAutosave();
+    }
+
+    private void Undo_Click(object sender, RoutedEventArgs e)
+    {
+        if (Editor.IsReadOnly || !Editor.CanUndo) return;
+        Editor.Undo();
+        Editor.Focus();
+    }
+
+    private void Redo_Click(object sender, RoutedEventArgs e)
+    {
+        if (Editor.IsReadOnly || !Editor.CanRedo) return;
+        Editor.Redo();
+        Editor.Focus();
+    }
+
+    private void Autosave_Changed(object sender, RoutedEventArgs e)
+    {
+        if (SaveButton is null) return;
+        _autosaveFailed = false;
+        UpdateEditButtons();
+        ScheduleAutosave();
+    }
+
+    private void ScheduleAutosave()
+    {
+        _autosaveTimer.Stop();
+        if (AutosaveCheckBox.IsChecked == true && _dirty && !_autosaveFailed &&
+            _operation is null && !_saving && !_navigating && !_closePending)
+            _autosaveTimer.Start();
+    }
+
+    private async void Autosave_Tick(object? sender, EventArgs e)
+    {
+        _autosaveTimer.Stop();
+        if (AutosaveCheckBox.IsChecked == true && !_navigating && !_closePending)
+            await SaveAsync(automatic: true);
     }
 
     private async void Save_Click(object sender, RoutedEventArgs e) => await SaveAsync();
 
-    private async Task<bool> SaveAsync()
+    private async Task<bool> SaveAsync(bool automatic = false)
     {
         if (!_dirty) return true;
         if (_workspace is null || _document is null || _encoding is null || _operation is not null || _saving) return false;
+        _autosaveTimer.Stop();
         _saving = true;
         Editor.IsReadOnly = true;
         UpdateControls();
@@ -410,11 +473,15 @@ public partial class MainWindow : Window
         {
             var path = await _workspace.SaveCopyAsync(_document, Editor.Text, _encoding);
             _dirty = false;
-            SetStatus("Saved copy · " + path);
+            _autosaveFailed = false;
+            Editor.Document.UndoStack.MarkAsOriginalFile();
+            DocumentName.ToolTip = path;
+            SetStatus((automatic ? "Autosaved copy · " : "Saved copy · ") + path);
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or EncoderFallbackException)
         {
+            _autosaveFailed = true;
             SetStatus("Could not save the copy. " + error.Message, isError: true);
             return false;
         }
@@ -423,12 +490,14 @@ public partial class MainWindow : Window
             _saving = false;
             Editor.IsReadOnly = _encoding is null;
             UpdateControls();
+            CompletePendingClose();
         }
     }
 
     private async Task<bool> ConfirmEditsAsync()
     {
         if (!_dirty) return true;
+        if (AutosaveCheckBox.IsChecked == true && !_autosaveFailed) return await SaveAsync(automatic: true);
         var choice = MessageBox.Show(this, "Save a copy of your changes before continuing?", "Unsaved changes",
             MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Yes);
         if (choice == MessageBoxResult.Yes) return await SaveAsync();
@@ -469,7 +538,7 @@ public partial class MainWindow : Window
 
     private async void Recover_Click(object sender, RoutedEventArgs e)
     {
-        if (_workspace is not { } workspace || _document is not { } file || _operation is not null) return;
+        if (_workspace is not { } workspace || _document is not { } file || _operation is not null || !await ConfirmEditsAsync()) return;
         using var operation = BeginOperation("Recovering C# with ILSpy…");
         try
         {
@@ -513,11 +582,22 @@ public partial class MainWindow : Window
             var path = workspace.CurrentPath(file);
             var original = _encoding is null ? await File.ReadAllTextAsync(path, operation.Token) : Editor.Text;
             var formatted = await _analyzer.FormatAsync(path, original, operation.Token);
-            _encoding ??= new UTF8Encoding(false);
+            if (_encoding is null)
+            {
+                _changingEditor = true;
+                try
+                {
+                    Editor.Text = original;
+                    Editor.Document.UndoStack.ClearAll();
+                    Editor.Document.UndoStack.MarkAsOriginalFile();
+                    _encoding = new UTF8Encoding(false);
+                }
+                finally { _changingEditor = false; }
+            }
             _showingSearchExcerpt = false;
             Editor.Text = formatted;
-            _dirty = true;
-            SetStatus("Formatted in the editor. Select Save copy to keep it.");
+            SetStatus(AutosaveCheckBox.IsChecked == true ? "Formatted in the editor. Autosave is on." :
+                "Formatted in the editor. Select Save copy to keep your edits.");
         }
         catch (OperationCanceledException) { SetStatus("Formatting canceled."); }
         catch (Exception error) { SetStatus("Could not format the file. " + error.Message, isError: true); }
@@ -575,9 +655,10 @@ public partial class MainWindow : Window
 
         if (_dirty)
         {
-            var answer = MessageBox.Show(this, "Save the open file’s edits before replacing text in the workspace?",
-                "Unsaved changes", MessageBoxButton.YesNo, MessageBoxImage.Question);
-            if (answer != MessageBoxResult.Yes || !await SaveAsync()) return;
+            var autosave = AutosaveCheckBox.IsChecked == true;
+            if (!autosave && MessageBox.Show(this, "Save the open file’s edits before replacing text in the workspace?",
+                "Unsaved changes", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            if (!await SaveAsync(automatic: autosave)) return;
         }
 
         var replacement = ReplacementText.Text;
@@ -789,12 +870,13 @@ public partial class MainWindow : Window
     {
         _operation = null;
         UpdateControls();
+        ScheduleAutosave();
         CompletePendingClose();
     }
 
     private void CompletePendingClose()
     {
-        if (_closePending && _operation is null && _licenseScan is null)
+        if (_closePending && _operation is null && _licenseScan is null && !_saving)
         {
             _closePending = false;
             Dispatcher.InvokeAsync(Close);
@@ -810,7 +892,7 @@ public partial class MainWindow : Window
     private async void Window_Closing(object? sender, CancelEventArgs e)
     {
         if (_allowClose) return;
-        if (_operation is not null || _licenseScan is not null)
+        if (_operation is not null || _licenseScan is not null || _saving)
         {
             e.Cancel = true;
             _closePending = true;
@@ -818,9 +900,9 @@ public partial class MainWindow : Window
             _licenseScan?.Cancel();
             return;
         }
-        if (!_dirty && !_saving) return;
+        if (!_dirty) return;
         e.Cancel = true;
-        if (_saving || !await ConfirmEditsAsync()) return;
+        if (!await ConfirmEditsAsync()) return;
         _allowClose = true;
         await Dispatcher.InvokeAsync(Close);
     }
@@ -831,7 +913,7 @@ public partial class MainWindow : Window
         OpenButton.IsEnabled = DropOpenButton.IsEnabled = PasteButton.IsEnabled = available;
         FolderButton.IsEnabled = available && _workspace is not null;
         ExportButton.IsEnabled = available && _files.Count > 0;
-        SaveButton.IsEnabled = available && _dirty && _encoding is not null;
+        UpdateEditButtons();
         ScanButton.IsEnabled = _licenseScan is { } scan ? !scan.IsCancellationRequested : available && _files.Count > 0 && Analyzer.CanScanLicenses;
         ScanButton.Content = _licenseScan is null ? "Scan with ScanCode" : "Cancel scan";
         ScanStatus.Visibility = _licenseScan is null ? Visibility.Collapsed : Visibility.Visible;
@@ -863,6 +945,17 @@ public partial class MainWindow : Window
         FormatButton.IsEnabled = available;
         CancelButton.Visibility = BusyBar.Visibility = _operation is null ? Visibility.Collapsed : Visibility.Visible;
         UpdateDocumentLabel();
+    }
+
+    private void UpdateEditButtons()
+    {
+        var editable = _encoding is not null && _operation is null && !_saving;
+        var manualSave = _dirty && _encoding is not null && (AutosaveCheckBox.IsChecked != true || _autosaveFailed);
+        SaveButton.Visibility = manualSave ? Visibility.Visible : Visibility.Collapsed;
+        SaveButton.IsEnabled = editable && manualSave;
+        UndoButton.IsEnabled = editable && Editor.CanUndo;
+        RedoButton.IsEnabled = editable && Editor.CanRedo;
+        AutosaveCheckBox.IsEnabled = !_saving;
     }
 
     private void UpdateDocumentLabel()

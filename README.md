@@ -7,7 +7,7 @@ Open an EXE, DLL, MSI, ZIP, CAB, 7Z, or ASAR by browsing, dropping it onto the w
 1. Use **Files** to browse recovered source and extracted installer files. Select a file to preview it.
 2. For a .NET DLL or launcher inside an installer, select it and choose **Recover C#**. For a .NET EXE or DLL opened directly, the app does this automatically.
 3. Open **Licenses** and choose **Custom code** for the app’s own license evidence and recovered details such as its author, version, homepage, and entry points. **Open main page** opens the packaged page file when identified. **Third-party & other** shows bundled runtimes, dependencies, and installer notices. Select an evidence row for its saved path and excerpt. **Open license** opens that file at the finding. **Scan with ScanCode** runs in the background while you browse files.
-4. Edit a text file and choose **Save copy**. **Export files** creates a new folder containing the recovered files, with your saved edits applied. **Workspace** opens the local folder where the app keeps the recovered files and edited copies.
+4. Turn on **Autosave** to save edited copies after a short pause in typing. With it off, **Save copy** appears when the current file has unsaved edits. **Undo** and **Redo** work in the open editor after a save. **Export files** applies your saved copies to a new folder, and **Workspace** opens the local folder where those copies are kept.
 5. Use **App code** to open the packaged Electron entry point. Select a native EXE, DLL, or Windows `.node` add-on and use **Native code** for up to 60 Ghidra pseudocode functions, or **Show hex** to inspect its bytes. Select **Format code** for supported JavaScript, TypeScript, JSON, HTML, or CSS.
 6. Press **Ctrl+F** to search across recovered text, including saved copies and the open editor’s draft. Results group highlighted occurrences by file. Click a match to open it at its line and column. **Match case** and **Ignore spaces** also apply to replacements. Large-file matches open as read-only excerpts. Workbench counts all matches and displays the first 1,000. **Ctrl+Shift+F** searches the current file.
 7. Enter the new text in **Replace with** and click **Replace all**. Workbench writes edited copies and lists the changed files with their replacement counts. Leave **Replace with** empty to remove the matching text.
@@ -34,7 +34,7 @@ Generated C# and C-like pseudocode can differ from the original source. The work
 The published x64 EXE runs with the .NET 10 Desktop Runtime. The SDK is required to build.
 
 ```powershell
-dotnet publish ./src/ExeWorkbench/ExeWorkbench.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=embedded -o ./artifacts/ExeWorkbench-v2.5-win-x64
+dotnet publish ./src/ExeWorkbench/ExeWorkbench.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=embedded -o ./artifacts/ExeWorkbench-v2.6-win-x64
 ```
 
 Install [7-Zip](https://www.7-zip.org/) for archive and MSI extraction. The other tools can be installed per user. ScanCode needs Python, and the setup places a compatible Node.js build alongside REA. Basic .NET decompilation, available installer extraction, and notice discovery also work with the optional report engines absent.

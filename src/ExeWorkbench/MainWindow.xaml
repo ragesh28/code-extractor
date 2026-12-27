@@ -97,7 +97,13 @@
                     <Button x:Name="CancelButton" Content="Cancel" Click="Cancel_Click" Visibility="Collapsed" Margin="0,0,7,0"/>
                     <Button x:Name="FolderButton" Content="Workspace" Click="Folder_Click" ToolTip="Open the local workspace in Explorer" Margin="0,0,7,0" IsEnabled="False"/>
                     <Button x:Name="ExportButton" Content="Export files" Click="Export_Click" IsEnabled="False" ToolTip="Export files (Ctrl+E)" Margin="0,0,7,0"/>
-                    <Button x:Name="SaveButton" Content="Save copy" Style="{StaticResource PrimaryButton}" Click="Save_Click" IsEnabled="False" ToolTip="Save edits as a workspace copy (Ctrl+S)"/>
+                    <Button x:Name="UndoButton" Content="Undo" Click="Undo_Click" IsEnabled="False" ToolTip="Undo an editor change (Ctrl+Z)" Margin="0,0,7,0"/>
+                    <Button x:Name="RedoButton" Content="Redo" Click="Redo_Click" IsEnabled="False" ToolTip="Redo an editor change (Ctrl+Y)" Margin="0,0,10,0"/>
+                    <CheckBox x:Name="AutosaveCheckBox" Content="Autosave" Foreground="{StaticResource TextBrush}"
+                              Checked="Autosave_Changed" Unchecked="Autosave_Changed" VerticalAlignment="Center" Margin="0,0,10,0"
+                              ToolTip="Save edited copies after a short pause in typing"/>
+                    <Button x:Name="SaveButton" Content="Save copy" Style="{StaticResource PrimaryButton}" Click="Save_Click"
+                            Visibility="Collapsed" IsEnabled="False" ToolTip="Save edits as a workspace copy (Ctrl+S)"/>
                 </StackPanel>
             </DockPanel>
         </Border>
