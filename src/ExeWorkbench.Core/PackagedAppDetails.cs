@@ -12,7 +12,7 @@ public sealed record PackagedAppDetails(string Text, WorkspaceFile? MainPage)
         {
             try
             {
-                using var stream = File.OpenRead(workspace.OriginalPath(manifest));
+                using var stream = File.OpenRead(workspace.CurrentPath(manifest));
                 using var json = JsonDocument.Parse(stream);
                 var root = json.RootElement;
                 Add("Product", ReadField(root, "productName"));
@@ -42,7 +42,7 @@ public sealed record PackagedAppDetails(string Text, WorkspaceFile? MainPage)
             mainPage = files.FirstOrDefault(file => file.RelativePath.Equals(
                 prefix + @"out\renderer\main-window\index.html", StringComparison.OrdinalIgnoreCase));
             mainPage ??= files.FirstOrDefault(file => file.RelativePath.Equals(prefix + "index.html", StringComparison.OrdinalIgnoreCase));
-            Add("Manifest saved at", workspace.OriginalPath(manifest));
+            Add("Manifest saved at", workspace.CurrentPath(manifest));
         }
         if (entry is not null) Add("Code entry", entry.RelativePath);
         if (mainPage is not null) Add("Main page", mainPage.RelativePath);

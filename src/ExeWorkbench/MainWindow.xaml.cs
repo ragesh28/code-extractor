@@ -199,11 +199,7 @@ public partial class MainWindow : Window
         if (_workspace is null) return;
         _files = _workspace.GetFiles();
         _appManifest = LicenseCatalog.FindAppManifest(_files);
-        _appCode = _appManifest is null ? null :
-            LicenseCatalog.FindSource(_workspace, _files, Path.GetDirectoryName(_appManifest.RelativePath)!);
-        var details = PackagedAppDetails.Read(_workspace, _files, _appManifest, _appCode);
-        _mainPage = details.MainPage;
-        AppDetailsText.Text = details.Text;
+        RefreshAppDetails();
         BuildTree();
         RefreshLicenses();
         var reports = _workspace.Reports.ToList();
@@ -215,6 +211,17 @@ public partial class MainWindow : Window
         DropTitle.Text = _files.Count == 0 ? "No files recovered" : "Select a file to view";
         DropText.Text = _files.Count == 0 ? "See Details for the detected format and analysis notes." : "Recovered code and extracted files appear in the file tree.";
         DropOpenButton.Content = "Open another file";
+    }
+
+    private void RefreshAppDetails()
+    {
+        if (_workspace is not { } workspace) return;
+        _appCode = _appManifest is null ? null :
+            LicenseCatalog.FindSource(workspace, _files, Path.GetDirectoryName(_appManifest.RelativePath)!);
+        var details = PackagedAppDetails.Read(workspace, _files, _appManifest, _appCode);
+        _mainPage = details.MainPage;
+        AppDetailsText.Text = details.Text;
+        MainPageButton.Visibility = CustomLicenses.IsChecked == true && _mainPage is not null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void BuildTree()
@@ -476,6 +483,8 @@ public partial class MainWindow : Window
             _autosaveFailed = false;
             Editor.Document.UndoStack.MarkAsOriginalFile();
             DocumentName.ToolTip = path;
+            if (_document.RelativePath.Equals(_appManifest?.RelativePath, StringComparison.OrdinalIgnoreCase))
+                RefreshAppDetails();
             SetStatus((automatic ? "Autosaved copy · " : "Saved copy · ") + path);
             return true;
         }
@@ -675,7 +684,17 @@ public partial class MainWindow : Window
             SearchResults.ItemsSource = result.Files;
             SearchResults.SelectedIndex = result.Files.Count > 0 ? 0 : -1;
             if (_document is { } open && result.Files.Any(file => file.File.RelativePath.Equals(open.RelativePath, StringComparison.OrdinalIgnoreCase)))
+            {
+                var line = Editor.TextArea.Caret.Line;
+                var column = Editor.TextArea.Caret.Column;
                 await LoadAsync(open);
+                line = Math.Min(line, Editor.Document.LineCount);
+                var target = Editor.Document.GetLineByNumber(line);
+                Editor.TextArea.Caret.Offset = target.Offset + Math.Clamp(column - 1, 0, target.Length);
+                Editor.ScrollToLine(line);
+            }
+            if (result.Files.Any(file => file.File.RelativePath.Equals(_appManifest?.RelativePath, StringComparison.OrdinalIgnoreCase)))
+                RefreshAppDetails();
             var count = result.Files.Sum(file => file.Count);
             SearchSummary.Text = $"{count:N0} replacements in {result.Files.Count:N0} files" +
                 (result.Canceled ? " · Canceled" : "") +

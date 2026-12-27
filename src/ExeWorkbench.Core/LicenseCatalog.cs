@@ -42,7 +42,7 @@ public static class LicenseCatalog
         {
             try
             {
-                using var input = File.OpenRead(workspace.OriginalPath(manifest));
+                using var input = File.OpenRead(workspace.CurrentPath(manifest));
                 using var json = JsonDocument.Parse(input);
                 if (json.RootElement.ValueKind == JsonValueKind.Object &&
                     json.RootElement.TryGetProperty("main", out var main) && main.ValueKind == JsonValueKind.String)

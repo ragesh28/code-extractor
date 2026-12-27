@@ -36,7 +36,9 @@ public static partial class WorkspaceSearch
                 long count = 0;
                 var savedPath = await workspace.SaveCopyAsync(file, async output =>
                 {
-                    using var reader = new StreamReader(input, encoding, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+                    // The input may be the edited copy that SaveCopyAsync will overwrite.
+                    // Close its read handle before returning to the atomic move.
+                    using var reader = new StreamReader(input, encoding, detectEncodingFromByteOrderMarks: false);
                     await using var writer = new StreamWriter(output, encoding, leaveOpen: true);
                     count = await RewriteAsync(reader, writer, matcher, replacement, cancellationToken);
                 }, cancellationToken);
