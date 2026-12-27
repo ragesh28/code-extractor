@@ -26,7 +26,9 @@ public partial class MainWindow : Window
     private WorkspaceFile? _document;
     private WorkspaceFile? _appManifest;
     private WorkspaceFile? _appCode;
+    private WorkspaceFile? _mainPage;
     private WorkspaceFile? _componentCode;
+    private WorkspaceFile? _pendingTreeFile;
     private IReadOnlyList<LicenseComponent> _licenseComponents = [];
     private Encoding? _encoding;
     private string? _hexPreview;
@@ -34,6 +36,7 @@ public partial class MainWindow : Window
     private bool _showHex;
     private bool _showingSearchExcerpt;
     private CancellationTokenSource? _operation;
+    private CancellationTokenSource? _licenseScan;
     private bool _changingEditor;
     private bool _changingTree;
     private bool _navigating;
@@ -147,6 +150,7 @@ public partial class MainWindow : Window
     private async Task OpenAsync(string path)
     {
         if (_operation is not null || _navigating || _saving || !await ConfirmEditsAsync()) return;
+        _licenseScan?.Cancel();
         using var operation = BeginOperation("Opening " + Path.GetFileName(path) + "…");
         try
         {
@@ -189,6 +193,9 @@ public partial class MainWindow : Window
         _appManifest = LicenseCatalog.FindAppManifest(_files);
         _appCode = _appManifest is null ? null :
             LicenseCatalog.FindSource(_workspace, _files, Path.GetDirectoryName(_appManifest.RelativePath)!);
+        var details = PackagedAppDetails.Read(_workspace, _files, _appManifest, _appCode);
+        _mainPage = details.MainPage;
+        AppDetailsText.Text = details.Text;
         BuildTree();
         RefreshLicenses();
         var reports = _workspace.Reports.ToList();
@@ -259,8 +266,13 @@ public partial class MainWindow : Window
 
     private async void Tree_SelectionChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (_changingTree || _operation is not null || _navigating || _saving ||
-            e.NewValue is not FileNode { File: { } file } || file.RelativePath == _document?.RelativePath) return;
+        if (_changingTree || _operation is not null || _saving || e.NewValue is not FileNode { File: { } file }) return;
+        if (_navigating)
+        {
+            _pendingTreeFile = file;
+            return;
+        }
+        if (file.RelativePath == _document?.RelativePath) return;
         await NavigateAsync(file);
     }
 
@@ -289,7 +301,18 @@ public partial class MainWindow : Window
                 if (hit is not null) Editor.TextArea.Caret.BringCaretToView();
             }
         }
-        finally { _navigating = false; }
+        finally
+        {
+            _navigating = false;
+            var pending = _pendingTreeFile;
+            _pendingTreeFile = null;
+            if (pending is not null && pending.RelativePath != _document?.RelativePath)
+            {
+                var workspace = _workspace;
+                await Dispatcher.InvokeAsync(() => ReferenceEquals(workspace, _workspace)
+                    ? NavigateAsync(pending) : Task.CompletedTask).Task.Unwrap();
+            }
+        }
     }
 
     private async Task LoadAsync(WorkspaceFile file, WorkspaceSearchHit? hit = null)
@@ -301,7 +324,7 @@ public partial class MainWindow : Window
             var showExcerpt = hit is not null && new FileInfo(path).Length > AnalysisWorkspace.EditorTextLimit;
             var preview = showExcerpt
                 ? new FilePreview($"Read-only search excerpt · line {hit!.Line:N0}\r\n\r\n{hit.Excerpt}", null)
-                : await AnalysisWorkspace.PreviewAsync(path);
+                : await Task.Run(() => AnalysisWorkspace.PreviewAsync(path));
             _changingEditor = true;
             try
             {
@@ -501,18 +524,39 @@ public partial class MainWindow : Window
 
     private async void Scan_Click(object sender, RoutedEventArgs e)
     {
+        if (_licenseScan is { } active)
+        {
+            active.Cancel();
+            ScanStatus.Text = "Canceling the license scan…";
+            ScanButton.IsEnabled = false;
+            return;
+        }
         if (_workspace is not { } workspace || _operation is not null) return;
-        using var operation = BeginOperation("ScanCode is checking the extracted files…");
+        using var scan = new CancellationTokenSource();
+        _licenseScan = scan;
+        ScanStatus.Text = "Scanning licenses in the background…";
+        UpdateControls();
         try
         {
-            var count = await Task.Run(() => _analyzer.ScanLicensesAsync(workspace, operation.Token), operation.Token);
+            var result = await Task.Run(() => _analyzer.ReadLicenseScanAsync(workspace, scan.Token), scan.Token);
+            scan.Token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_workspace, workspace)) return;
+            var count = Analyzer.ApplyLicenseScan(workspace, result);
             _scanCompleted = true;
             RefreshLicenses();
-            SetStatus($"ScanCode found {count:N0} license matches.");
+            if (_operation is null) SetStatus($"ScanCode found {count:N0} license matches.");
         }
-        catch (OperationCanceledException) { SetStatus("License scan canceled."); }
-        catch (Exception error) { SetStatus("Could not complete ScanCode. " + error.Message, isError: true); }
-        finally { EndOperation(); }
+        catch (OperationCanceledException) { if (_operation is null) SetStatus("License scan canceled."); }
+        catch (Exception error)
+        {
+            if (_operation is null) SetStatus("Could not complete ScanCode. " + error.Message, isError: true);
+        }
+        finally
+        {
+            _licenseScan = null;
+            UpdateControls();
+            CompletePendingClose();
+        }
     }
 
     private async void Search_Click(object sender, RoutedEventArgs e) => await SearchWorkspaceAsync();
@@ -613,10 +657,13 @@ public partial class MainWindow : Window
         var declared = workspace.Licenses.FirstOrDefault(finding => finding.Engine == "Package declaration" &&
             finding.RelativePath.Equals(_appManifest?.RelativePath, StringComparison.OrdinalIgnoreCase));
         AppLicense.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
+        AppDetailsPanel.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
         AppLicense.Text = declared is null ? "App-wide license · Unknown" : $"App manifest declares {declared.Title}";
         ManifestButton.Visibility = custom && _appManifest is not null ? Visibility.Visible : Visibility.Collapsed;
+        MainPageButton.Visibility = custom && _mainPage is not null ? Visibility.Visible : Visibility.Collapsed;
         LicenseSummary.Text = components.Count == 0
-            ? custom ? "No license evidence was identified for the app’s own code."
+            ? custom ? _appManifest is null ? "The recovered files contain no identified app license."
+                    : "The recovered app manifest has no license declaration. Bundled notices are listed under Third-party & other."
                 : "No bundled notices found" + (_scanCompleted ? " by ScanCode." : " in the recovered files.")
             : $"{components.Count:N0} component groups · {components.SelectMany(component => component.Evidence).Select(finding => finding.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count():N0} evidence files";
         LicenseList.SelectedIndex = components.Count == 0 ? -1 : 0;
@@ -658,6 +705,7 @@ public partial class MainWindow : Window
     private async void ComponentCode_Click(object sender, RoutedEventArgs e) => await OpenLinkedFileAsync(_componentCode);
     private async void AppCode_Click(object sender, RoutedEventArgs e) => await OpenLinkedFileAsync(_appCode);
     private async void Manifest_Click(object sender, RoutedEventArgs e) => await OpenLinkedFileAsync(_appManifest);
+    private async void MainPage_Click(object sender, RoutedEventArgs e) => await OpenLinkedFileAsync(_mainPage);
 
     private async Task OpenLinkedFileAsync(WorkspaceFile? file, int? line = null)
     {
@@ -690,7 +738,12 @@ public partial class MainWindow : Window
     {
         _operation = null;
         UpdateControls();
-        if (_closePending)
+        CompletePendingClose();
+    }
+
+    private void CompletePendingClose()
+    {
+        if (_closePending && _operation is null && _licenseScan is null)
         {
             _closePending = false;
             Dispatcher.InvokeAsync(Close);
@@ -706,11 +759,12 @@ public partial class MainWindow : Window
     private async void Window_Closing(object? sender, CancelEventArgs e)
     {
         if (_allowClose) return;
-        if (_operation is not null)
+        if (_operation is not null || _licenseScan is not null)
         {
             e.Cancel = true;
             _closePending = true;
-            _operation.Cancel();
+            _operation?.Cancel();
+            _licenseScan?.Cancel();
             return;
         }
         if (!_dirty && !_saving) return;
@@ -727,12 +781,16 @@ public partial class MainWindow : Window
         FolderButton.IsEnabled = available && _workspace is not null;
         ExportButton.IsEnabled = available && _files.Count > 0;
         SaveButton.IsEnabled = available && _dirty && _encoding is not null;
-        ScanButton.IsEnabled = available && _files.Count > 0 && Analyzer.CanScanLicenses;
+        ScanButton.IsEnabled = _licenseScan is { } scan ? !scan.IsCancellationRequested : available && _files.Count > 0 && Analyzer.CanScanLicenses;
+        ScanButton.Content = _licenseScan is null ? "Scan with ScanCode" : "Cancel scan";
+        ScanStatus.Visibility = _licenseScan is null ? Visibility.Collapsed : Visibility.Visible;
         SearchButton.IsEnabled = available && _files.Count > 0;
         SearchMatchCase.IsEnabled = SearchIgnoreSpaces.IsEnabled = available;
         OpenMatchButton.IsEnabled = available && SearchResults.SelectedItem is WorkspaceSearchHit;
         ManifestButton.IsEnabled = available && _appManifest is not null;
-        ScanButton.ToolTip = Analyzer.CanScanLicenses ? "Match license text in the recovered files" : "Install the optional ScanCode Toolkit to enable this scan";
+        MainPageButton.IsEnabled = available && _mainPage is not null;
+        ScanButton.ToolTip = _licenseScan is not null ? "Stop the background license scan" :
+            Analyzer.CanScanLicenses ? "Match license text in the recovered files" : "Install the optional ScanCode Toolkit to enable this scan";
         FileTree.IsEnabled = available;
         EvidenceButton.IsEnabled = available && EvidenceList.SelectedItem is LicenseFinding;
         ComponentCodeButton.IsEnabled = available && _componentCode is not null;

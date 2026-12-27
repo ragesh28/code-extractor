@@ -81,7 +81,7 @@ internal static partial class LicenseInspector
         return findings;
     }
 
-    public static async Task<IReadOnlyList<LicenseFinding>> ScanAsync(AnalysisWorkspace workspace, CancellationToken cancellationToken)
+    public static async Task<(IReadOnlyList<LicenseFinding> Findings, bool IsPartial)> ScanAsync(AnalysisWorkspace workspace, CancellationToken cancellationToken)
     {
         var scan = ExternalTools.ScanCode ?? throw new InvalidOperationException("ScanCode Toolkit is unavailable. Run tools/Install-Engines.ps1 -Engine ScanCode.");
         var report = Path.Combine(workspace.Root, "scancode-" + Guid.NewGuid().ToString("N") + ".json");
@@ -114,8 +114,7 @@ internal static partial class LicenseInspector
                     }
                 }
             }
-            if (result.ExitCode != 0) workspace.Notes.Add("ScanCode returned a partial report. Some files could not be analyzed.");
-            return findings.DistinctBy(finding => (finding.Title, finding.RelativePath, finding.Line)).ToList();
+            return (findings.DistinctBy(finding => (finding.Title, finding.RelativePath, finding.Line)).ToList(), result.ExitCode != 0);
         }
         finally { File.Delete(report); }
     }

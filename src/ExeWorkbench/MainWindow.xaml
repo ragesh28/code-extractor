@@ -103,7 +103,18 @@
                     <TextBlock x:Name="FilterHint" Text="Filter files" Margin="9,0,0,0" Foreground="{StaticResource MutedBrush}" IsHitTestVisible="False"/>
                 </Grid>
                 <TreeView Grid.Row="2" x:Name="FileTree" AutomationProperties.Name="Recovered files" SelectedItemChanged="Tree_SelectionChanged"
-                          Background="Transparent" BorderThickness="0" Padding="6,0,5,6" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+                          Background="{StaticResource PanelBrush}" BorderThickness="0" Padding="6,0,5,6">
+                    <TreeView.Template>
+                        <ControlTemplate TargetType="TreeView">
+                            <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                                <ScrollViewer x:Name="_tv_scrollviewer_" Focusable="False" CanContentScroll="True"
+                                              HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                                    <ItemsPresenter/>
+                                </ScrollViewer>
+                            </Border>
+                        </ControlTemplate>
+                    </TreeView.Template>
+                </TreeView>
                 <TextBlock Grid.Row="2" x:Name="TreeMessage" Text="Open a file to view its contents." Margin="14,9" TextWrapping="Wrap"
                            VerticalAlignment="Top" Foreground="{StaticResource MutedBrush}" IsHitTestVisible="False"/>
             </Grid>
@@ -160,9 +171,17 @@
                             <TextBlock x:Name="AppLicense" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap" Margin="0,5,0,0"/>
                             <TextBlock x:Name="LicenseSummary" Text="Open a file to check for bundled license notices."
                                        Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,10"/>
+                            <TextBlock x:Name="ScanStatus" Text="Scanning licenses in the background…" Visibility="Collapsed"
+                                       Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                            <StackPanel x:Name="AppDetailsPanel" Visibility="Collapsed">
+                                <TextBlock Text="About the app" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                <TextBox x:Name="AppDetailsText" AutomationProperties.Name="Recovered app metadata" IsReadOnly="True"
+                                         TextWrapping="Wrap" MaxHeight="140" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"/>
+                            </StackPanel>
                         </StackPanel>
                         <WrapPanel Grid.Row="1" Margin="0,0,0,7">
                             <Button x:Name="ManifestButton" Content="Open app manifest" Click="Manifest_Click" Visibility="Collapsed" Margin="0,0,6,3"/>
+                            <Button x:Name="MainPageButton" Content="Open main page" Click="MainPage_Click" Visibility="Collapsed" Margin="0,0,6,3"/>
                             <Button x:Name="ScanButton" Content="Scan with ScanCode" Click="Scan_Click" IsEnabled="False" Margin="0,0,0,3"/>
                         </WrapPanel>
                         <ListBox Grid.Row="2" x:Name="LicenseList" AutomationProperties.Name="Licensed components" SelectionChanged="License_SelectionChanged"/>

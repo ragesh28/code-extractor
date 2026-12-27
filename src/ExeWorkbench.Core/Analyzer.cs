@@ -179,10 +179,19 @@ public sealed class Analyzer
 
     public async Task<int> ScanLicensesAsync(AnalysisWorkspace workspace, CancellationToken cancellationToken)
     {
-        var findings = await LicenseInspector.ScanAsync(workspace, cancellationToken);
+        var scan = await ReadLicenseScanAsync(workspace, cancellationToken);
+        return ApplyLicenseScan(workspace, scan);
+    }
+
+    public Task<(IReadOnlyList<LicenseFinding> Findings, bool IsPartial)> ReadLicenseScanAsync(
+        AnalysisWorkspace workspace, CancellationToken cancellationToken) => LicenseInspector.ScanAsync(workspace, cancellationToken);
+
+    public static int ApplyLicenseScan(AnalysisWorkspace workspace, (IReadOnlyList<LicenseFinding> Findings, bool IsPartial) scan)
+    {
         workspace.Licenses.RemoveAll(finding => finding.Engine.StartsWith("ScanCode", StringComparison.Ordinal));
-        MergeLicenses(workspace, findings);
-        return findings.Count;
+        MergeLicenses(workspace, scan.Findings);
+        if (scan.IsPartial) workspace.Notes.Add("ScanCode returned a partial report. Some files could not be analyzed.");
+        return scan.Findings.Count;
     }
 
     private static void MergeLicenses(AnalysisWorkspace workspace, IReadOnlyList<LicenseFinding> findings)
