@@ -300,7 +300,7 @@
                     <Grid Margin="12,13">
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <TextBlock Text="Decompilers &amp; Plugins" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                        <TextBlock Grid.Row="1" x:Name="EngineSummary" Text="Run installed engines on the selected file, or import a GitHub repo manifest (exeworkbench-engine.json)."
+                        <TextBlock Grid.Row="1" x:Name="EngineSummary" Text="Select an engine to install from its original source, run on a binary, or import a GitHub repo manifest."
                                    Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8"/>
                         <ListBox Grid.Row="2" x:Name="EngineList" AutomationProperties.Name="Analysis engines" SelectionChanged="EngineList_SelectionChanged">
                             <ListBox.ItemTemplate>
@@ -311,12 +311,19 @@
                                             <TextBlock Text="{Binding Manifest.Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                         </DockPanel>
                                         <TextBlock Text="{Binding Manifest.Description}" Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{Binding InstallSource}" Foreground="{StaticResource MutedBrush}" FontSize="10" Opacity="0.8" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
                                     </StackPanel>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
                         <WrapPanel Grid.Row="3" Margin="0,8,0,6">
+                            <Button x:Name="InstallEngineButton" Content="Install" Click="InstallEngine_Click" IsEnabled="False" Style="{StaticResource PrimaryButton}" Margin="0,0,6,4"
+                                    ToolTip="Download and SHA-256 verify the selected engine from its official source"/>
+                            <Button x:Name="InstallMissingEnginesButton" Content="Install missing" Click="InstallMissingEngines_Click" IsEnabled="False" Margin="0,0,6,4"
+                                    ToolTip="Download all engines that are not yet installed"/>
                             <Button x:Name="RunEngineButton" Content="Run on file" Click="RunEngine_Click" IsEnabled="False" Margin="0,0,6,4"/>
+                            <Button x:Name="OpenEngineSourceButton" Content="Source" Click="OpenEngineSource_Click" IsEnabled="False" Margin="0,0,6,4"
+                                    ToolTip="Open the original GitHub repository page in your browser"/>
                             <Button x:Name="RefreshEnginesButton" Content="Refresh" Click="RefreshEngines_Click" Margin="0,0,0,4"/>
                         </WrapPanel>
                         <StackPanel Grid.Row="4">
@@ -325,7 +332,7 @@
                                 <Button DockPanel.Dock="Right" x:Name="ImportEngineButton" Content="Import" Click="ImportEngine_Click" Margin="6,0,0,0"/>
                                 <TextBox x:Name="EngineRepoBox" AutomationProperties.Name="GitHub repository URL" ToolTip="owner/repo or https://github.com/owner/repo containing exeworkbench-engine.json" VerticalContentAlignment="Center"/>
                             </DockPanel>
-                            <TextBlock Text="Install curated engines: tools/Install-Engines.ps1 -Engine Rizin,Pycdc,GoReSym,Jadx"
+                            <TextBlock Text="Downloads verify SHA-256 checksums and save locally in %LOCALAPPDATA%\ExeWorkbench\Tools."
                                        Foreground="{StaticResource MutedBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,6,0,0"/>
                         </StackPanel>
                     </Grid>

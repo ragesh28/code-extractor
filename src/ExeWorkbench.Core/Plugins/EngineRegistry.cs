@@ -143,9 +143,10 @@ public static class EngineRegistry
             Directory.CreateDirectory(folder);
             var stem = Path.GetFileName(inputPath);
 
+            var toolCommand = BuildCommand(engine.Manifest, executable, args, out var effectiveArgs);
             if (outputSpec.Mode == "directory")
             {
-                var result = await ExternalTools.CaptureAsync(new ToolCommand(executable), args, timeout, cancellationToken,
+                var result = await ExternalTools.CaptureAsync(toolCommand, effectiveArgs, timeout, cancellationToken,
                     (int)Math.Min(engine.Manifest.MaxOutputBytes, 8 * 1024 * 1024));
                 if (result.ExitCode != 0 && !Directory.EnumerateFiles(outputPath, "*", SearchOption.AllDirectories).Any())
                     throw new IOException(TrimDiagnostic(result));
@@ -174,14 +175,14 @@ public static class EngineRegistry
                 if (outputSpec.Mode == "stdout")
                 {
                     await using var file = WorkspacePaths.CreateFile(destination);
-                    var result = await ExternalTools.RunAsync(new ToolCommand(executable), args, file,
+                    var result = await ExternalTools.RunAsync(toolCommand, effectiveArgs, file,
                         engine.Manifest.MaxOutputBytes, timeout, cancellationToken);
                     if (result.ExitCode != 0 && file.Length == 0)
                         throw new IOException(TrimDiagnostic(result));
                 }
                 else
                 {
-                    var result = await ExternalTools.CaptureAsync(new ToolCommand(executable), args, timeout, cancellationToken,
+                    var result = await ExternalTools.CaptureAsync(toolCommand, effectiveArgs, timeout, cancellationToken,
                         (int)Math.Min(engine.Manifest.MaxOutputBytes, 8 * 1024 * 1024));
                     if (result.ExitCode != 0 || !File.Exists(outputPath))
                         throw new IOException(TrimDiagnostic(result));
@@ -196,6 +197,52 @@ public static class EngineRegistry
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    internal static string? FindBundledJava()
+    {
+        var root = Path.Combine(ExternalTools.ToolRoot, "java");
+        if (Directory.Exists(root))
+        {
+            var found = Directory.EnumerateDirectories(root)
+                .OrderDescending()
+                .Select(folder => Path.Combine(folder, "bin", "java.exe"))
+                .FirstOrDefault(File.Exists);
+            if (found is not null) return found;
+            var direct = Path.Combine(root, "bin", "java.exe");
+            if (File.Exists(direct)) return direct;
+        }
+        return null;
+    }
+
+    private static ToolCommand BuildCommand(EngineManifest manifest, string executable, string[] args, out string[] effectiveArgs)
+    {
+        var ext = Path.GetExtension(executable);
+        if (ext.Equals(".mjs", StringComparison.OrdinalIgnoreCase) || ext.Equals(".js", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".cjs", StringComparison.OrdinalIgnoreCase))
+        {
+            var node = ExternalTools.Node
+                ?? throw new InvalidOperationException($"Node.js is required to run {manifest.Name}. Click Install on {manifest.Name} to download it.");
+            effectiveArgs = [executable, .. args];
+            return new ToolCommand(node.Executable);
+        }
+
+        if (manifest.Id.Equals("jadx", StringComparison.OrdinalIgnoreCase))
+        {
+            var java = FindBundledJava() ?? (Environment.GetEnvironmentVariable("PATH") ?? "")
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Where(Path.IsPathFullyQualified)
+                .Select(dir => Path.Combine(dir, "java.exe"))
+                .FirstOrDefault(File.Exists)
+                ?? throw new InvalidOperationException("Java is required to run jadx. Click Install on jadx to download OpenJDK 25 automatically.");
+            var jadxHome = Directory.GetParent(Path.GetDirectoryName(executable)!)!.FullName;
+            var libGlob = Path.Combine(jadxHome, "lib", "*");
+            effectiveArgs = ["-Djdk.util.zip.disableZip64ExtraFieldValidation=true", "-cp", libGlob, "jadx.cli.JadxCLI", .. args];
+            return new ToolCommand(java);
+        }
+
+        effectiveArgs = args;
+        return new ToolCommand(executable);
     }
 
     private static string? ResolveExecutable(EngineManifest manifest)
@@ -217,6 +264,11 @@ public static class EngineRegistry
                     .FirstOrDefault(File.Exists);
                 if (nested is not null) return nested;
             }
+            if (manifest.Id.Equals("webcrack", StringComparison.OrdinalIgnoreCase))
+            {
+                var fallback = ResolveNpmBinJs(toolDir, "webcrack");
+                if (fallback is not null) return fallback;
+            }
         }
 
         // Check Tools/<id>/<entrypoint>.
@@ -233,6 +285,26 @@ public static class EngineRegistry
             if (File.Exists(candidate)) return candidate;
         }
         return null;
+    }
+
+    private static string? ResolveNpmBinJs(string toolDir, string packageName)
+    {
+        var pkgJson = Path.Combine(toolDir, "node_modules", packageName, "package.json");
+        if (!File.Exists(pkgJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(pkgJson));
+            if (!doc.RootElement.TryGetProperty("bin", out var bin)) return null;
+            string? rel = bin.ValueKind == JsonValueKind.String
+                ? bin.GetString()
+                : bin.ValueKind == JsonValueKind.Object && bin.TryGetProperty(packageName, out var entry)
+                    ? entry.GetString()
+                    : null;
+            if (string.IsNullOrWhiteSpace(rel)) return null;
+            var full = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(pkgJson)!, rel));
+            return File.Exists(full) ? full : null;
+        }
+        catch (Exception error) when (error is IOException or JsonException) { return null; }
     }
 
     private static string TrimDiagnostic(ToolResult result)

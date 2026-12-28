@@ -77,12 +77,17 @@ public sealed record EngineManifest(
             throw new InvalidDataException("TimeoutSeconds must be between 5 and 1800.");
         if (MaxOutputBytes is < 1024 or > 256L * 1024 * 1024)
             throw new InvalidDataException("MaxOutputBytes must be between 1 KiB and 256 MiB.");
-        if (Install is { Type: "github-release-zip" })
+        if (Install is { Type: "github-release-zip" or "github-release-file" })
         {
             if (string.IsNullOrWhiteSpace(Install.Repo) || !Install.Repo.Contains('/'))
-                throw new InvalidDataException("github-release-zip install requires owner/repo.");
+                throw new InvalidDataException($"{Install.Type} install requires owner/repo.");
             if (string.IsNullOrWhiteSpace(Install.Asset))
-                throw new InvalidDataException("github-release-zip install requires an asset filename.");
+                throw new InvalidDataException($"{Install.Type} install requires an asset filename.");
+        }
+        else if (Install is { Type: "npm-package" })
+        {
+            if (string.IsNullOrWhiteSpace(Install.Package))
+                throw new InvalidDataException("npm-package install requires a package name.");
         }
         if (Output is { Mode: not ("stdout" or "file" or "directory") })
             throw new InvalidDataException($"Unsupported output mode '{Output.Mode}'.");
@@ -100,4 +105,11 @@ public sealed record EngineStatus(EngineManifest Manifest, bool Installed, strin
 {
     public string StatusLabel => Installed ? "Installed" : "Not installed";
     public string CapabilitiesLabel => string.Join(", ", Manifest.Capabilities);
+    public bool CanInstall => Manifest.Install is { Type: "github-release-zip" or "github-release-file" or "npm-package" };
+    public string InstallSource => Manifest.Install switch
+    {
+        { Type: "github-release-zip" or "github-release-file", Repo: { } repo } => $"github.com/{repo}",
+        { Type: "npm-package", Package: { } pkg } => $"npm: {pkg}",
+        _ => Manifest.Repository
+    };
 }

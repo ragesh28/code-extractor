@@ -95,10 +95,19 @@ foreach ($item in $Engine) {
             Install-ReleaseAsset 'rizinorg/rizin' 'v0.9.1' 'rizin-windows-shared64-v0.9.1.zip' 'rizin' '45ffa004e26653eaee8d262b8e6eeae09402a7d319c1f20a2ba794bd6af1cc28'
         }
         'Pycdc' {
-            Install-ReleaseAsset 'extremecoders-re/decompyle-builds' 'latest' '*win*.zip' 'pycdc'
+            $pycdcDir = Join-Path $engineRoot 'pycdc'
+            New-Item -ItemType Directory -Path $pycdcDir -Force | Out-Null
+            $pycdcOut = Join-Path $pycdcDir 'pycdc.exe'
+            $expectedSha = 'ee605ef363067e07221e03e15f40c7bff6e1877b10fa552040b5d8c86ce77801'
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/extremecoders-re/decompyle-builds/releases/download/build-28-May-2026-b428976/pycdc.exe' -OutFile $pycdcOut
+            if ((Get-FileHash -LiteralPath $pycdcOut -Algorithm SHA256).Hash -ne $expectedSha) {
+                Remove-Item -LiteralPath $pycdcOut -ErrorAction SilentlyContinue
+                throw 'pycdc.exe did not match its published SHA-256.'
+            }
         }
         'GoReSym' {
-            Install-ReleaseAsset 'mandiant/GoReSym' 'latest' 'GoReSym-windows.zip' 'goresym' 'c051f182412197d834bd3cbd91424831b7aadb85dfe6548603873672560a8dea'
+            Install-ReleaseAsset 'mandiant/GoReSym' 'v3.4.1' 'GoReSym-windows.zip' 'goresym' 'c051f182412197d834bd3cbd91424831b7aadb85dfe6548603873672560a8dea'
         }
         'Jadx' {
             Install-ReleaseAsset 'skylot/jadx' 'v1.5.7' 'jadx-1.5.7.zip' 'jadx' '1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3'

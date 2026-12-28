@@ -198,7 +198,16 @@ public sealed class Analyzer
 
     public Task<WorkspaceFile> RunEngineAsync(AnalysisWorkspace workspace, WorkspaceFile? file, EngineStatus engine,
         CancellationToken cancellationToken, string? symbol = null) =>
-        EngineRegistry.RunAsync(engine, file is null ? workspace.Source : workspace.OriginalPath(file), workspace, symbol, cancellationToken);
+        engine.Manifest.Id.Equals("ghidra", StringComparison.OrdinalIgnoreCase)
+            ? NativeDecompiler.RunAsync(file is null ? workspace.Source : workspace.OriginalPath(file), workspace, cancellationToken)
+            : EngineRegistry.RunAsync(engine, file is null ? workspace.Source : workspace.OriginalPath(file), workspace, symbol, cancellationToken);
+
+    public Task InstallEngineAsync(EngineManifest manifest, IProgress<string>? progress, CancellationToken cancellationToken) =>
+        EngineInstaller.InstallAsync(manifest, progress, cancellationToken);
+
+    public Task<(int Installed, IReadOnlyList<string> Errors)> InstallMissingEnginesAsync(
+        IReadOnlyList<EngineStatus> engines, IProgress<string>? progress, CancellationToken cancellationToken) =>
+        EngineInstaller.InstallMissingAsync(engines, progress, cancellationToken);
 
     public static bool CanDecompileNative(AnalysisWorkspace workspace, WorkspaceFile? file)
     {

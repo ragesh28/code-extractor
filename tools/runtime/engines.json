@@ -16,7 +16,8 @@
       "type": "github-release-zip",
       "repo": "NationalSecurityAgency/ghidra",
       "tag": "Ghidra_12.2_build",
-      "asset": "ghidra_12.2_PUBLIC_20261016.zip"
+      "asset": "ghidra_12.2_PUBLIC_20261016.zip",
+      "sha256": "2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67"
     },
     "output": { "mode": "file", "format": "text", "extension": ".c" },
     "timeoutSeconds": 300,
@@ -49,8 +50,8 @@
   {
     "id": "pycdc",
     "name": "Decompyle++ (pycdc)",
-    "version": "latest",
-    "repository": "https://github.com/zrax/pycdc",
+    "version": "b428976",
+    "repository": "https://github.com/extremecoders-re/decompyle-builds",
     "description": "C++ Python bytecode decompiler turning .pyc and PyInstaller .marshal files back into readable .py source.",
     "license": "GPL-3.0",
     "capabilities": ["decompile"],
@@ -60,10 +61,11 @@
     "executableName": "pycdc.exe",
     "args": ["{input}"],
     "install": {
-      "type": "github-release-zip",
+      "type": "github-release-file",
       "repo": "extremecoders-re/decompyle-builds",
-      "tag": "latest",
-      "asset": "pycdc-windows.zip"
+      "tag": "build-28-May-2026-b428976",
+      "asset": "pycdc.exe",
+      "sha256": "ee605ef363067e07221e03e15f40c7bff6e1877b10fa552040b5d8c86ce77801"
     },
     "output": { "mode": "stdout", "format": "text", "extension": ".py" },
     "timeoutSeconds": 60,
@@ -72,7 +74,7 @@
   {
     "id": "goresym",
     "name": "GoReSym",
-    "version": "latest",
+    "version": "3.4.1",
     "repository": "https://github.com/mandiant/GoReSym",
     "description": "Recovers Go function names, package paths, and type metadata from stripped Go executables (archived upstream, read-only).",
     "license": "MIT",
@@ -85,7 +87,7 @@
     "install": {
       "type": "github-release-zip",
       "repo": "mandiant/GoReSym",
-      "tag": "latest",
+      "tag": "v3.4.1",
       "asset": "GoReSym-windows.zip",
       "sha256": "c051f182412197d834bd3cbd91424831b7aadb85dfe6548603873672560a8dea"
     },
@@ -147,7 +149,7 @@
     "license": "MIT",
     "capabilities": ["deobfuscate", "unpack"],
     "inputExtensions": [".js", ".mjs", ".cjs"],
-    "entrypoint": "node_modules/.bin/webcrack.cmd",
+    "entrypoint": "node_modules/webcrack/bin/webcrack.js",
     "folderName": "webcrack",
     "executableName": "webcrack.cmd",
     "args": ["{input}", "-o", "{output}"],
@@ -176,7 +178,8 @@
       "type": "github-release-zip",
       "repo": "horsicq/DIE-engine",
       "tag": "4.0.0",
-      "asset": "die_win64_4.0.0.zip"
+      "asset": "die_win64_4.0.0.zip",
+      "sha256": "522a649e795123ab89bb7963e3b7c0b492af5a1ece8052f1dee04f3d5cd58593"
     },
     "output": { "mode": "stdout", "format": "json", "extension": ".die.json" },
     "timeoutSeconds": 60,

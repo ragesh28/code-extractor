@@ -966,9 +966,15 @@ public partial class MainWindow : Window
     private void RefreshEngines()
     {
         var engines = Analyzer.ListEngines();
+        var previousId = (EngineList.SelectedItem as EngineStatus)?.Manifest.Id;
         EngineList.ItemsSource = engines;
+        if (previousId is not null)
+            EngineList.SelectedItem = engines.FirstOrDefault(item => item.Manifest.Id == previousId);
         var installed = engines.Count(item => item.Installed);
-        EngineSummary.Text = $"{installed} of {engines.Count} engines installed. Select a binary and click Run on file, or import a GitHub repo manifest (exeworkbench-engine.json).";
+        var missing = engines.Count(item => !item.Installed && item.CanInstall);
+        EngineSummary.Text = missing > 0
+            ? $"{installed} of {engines.Count} engines installed ({missing} ready to download). Click Install or Install missing to fetch from original sources."
+            : $"{installed} of {engines.Count} engines installed. Select a file and click Run on file, or import a GitHub repo manifest.";
         UpdateEngineButton();
     }
 
@@ -978,8 +984,108 @@ public partial class MainWindow : Window
     private void UpdateEngineButton()
     {
         if (RunEngineButton is null) return;
+        var idle = _operation is null && !_saving;
         var selected = EngineList.SelectedItem as EngineStatus;
-        RunEngineButton.IsEnabled = _operation is null && _workspace is not null && selected is { Installed: true };
+        var engines = EngineList.ItemsSource as IReadOnlyList<EngineStatus>;
+        var hasMissing = engines?.Any(item => !item.Installed && item.CanInstall) == true;
+
+        RunEngineButton.IsEnabled = idle && _workspace is not null && selected is { Installed: true };
+        if (InstallEngineButton is not null)
+        {
+            InstallEngineButton.IsEnabled = idle && selected is { CanInstall: true };
+            InstallEngineButton.Content = selected is { Installed: true } ? "Reinstall" : "Install";
+        }
+        if (InstallMissingEnginesButton is not null)
+            InstallMissingEnginesButton.IsEnabled = idle && hasMissing;
+        if (OpenEngineSourceButton is not null)
+            OpenEngineSourceButton.IsEnabled = !string.IsNullOrWhiteSpace(selected?.Manifest.Repository);
+        if (RefreshEnginesButton is not null)
+            RefreshEnginesButton.IsEnabled = idle;
+        if (ImportEngineButton is not null)
+            ImportEngineButton.IsEnabled = idle;
+    }
+
+    private async void InstallEngine_Click(object sender, RoutedEventArgs e)
+    {
+        if (_operation is not null || EngineList.SelectedItem is not EngineStatus engine || !engine.CanInstall) return;
+        using var operation = BeginOperation($"Downloading {engine.Manifest.Name}…");
+        var progress = new Progress<string>(message =>
+        {
+            if (ReferenceEquals(_operation, operation))
+            {
+                EngineSummary.Text = message;
+                SetStatus(message);
+            }
+        });
+        try
+        {
+            await Task.Run(() => _analyzer.InstallEngineAsync(engine.Manifest, progress, operation.Token), operation.Token);
+            RefreshEngines();
+            SetStatus($"{engine.Manifest.Name} installed from {engine.InstallSource}.");
+        }
+        catch (OperationCanceledException)
+        {
+            EngineSummary.Text = $"Canceled installing {engine.Manifest.Name}.";
+            SetStatus($"Canceled installing {engine.Manifest.Name}.");
+        }
+        catch (Exception error)
+        {
+            EngineSummary.Text = $"Install failed: {error.Message}";
+            SetStatus($"Could not install {engine.Manifest.Name}: {error.Message}", isError: true);
+        }
+        finally { EndOperation(); }
+    }
+
+    private async void InstallMissingEngines_Click(object sender, RoutedEventArgs e)
+    {
+        if (_operation is not null || EngineList.ItemsSource is not IReadOnlyList<EngineStatus> engines) return;
+        var missingCount = engines.Count(item => !item.Installed && item.CanInstall);
+        if (missingCount == 0) return;
+        using var operation = BeginOperation($"Installing {missingCount} missing engine(s)…");
+        var progress = new Progress<string>(message =>
+        {
+            if (ReferenceEquals(_operation, operation))
+            {
+                EngineSummary.Text = message;
+                SetStatus(message);
+            }
+        });
+        try
+        {
+            var (installed, errors) = await Task.Run(() => _analyzer.InstallMissingEnginesAsync(engines, progress, operation.Token), operation.Token);
+            RefreshEngines();
+            if (errors.Count == 0)
+            {
+                EngineSummary.Text = $"Installed {installed} engine(s) from their official sources.";
+                SetStatus($"Installed {installed} missing engine(s).");
+            }
+            else
+            {
+                EngineSummary.Text = $"Installed {installed}; {errors.Count} failed: {errors[0]}";
+                SetStatus($"Installed {installed}; {errors.Count} failed: {errors[0]}", isError: true);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            RefreshEngines();
+            EngineSummary.Text = "Batch engine download canceled.";
+            SetStatus("Batch engine download canceled.");
+        }
+        catch (Exception error)
+        {
+            EngineSummary.Text = $"Batch install failed: {error.Message}";
+            SetStatus("Batch install failed: " + error.Message, isError: true);
+        }
+        finally { EndOperation(); }
+    }
+
+    private void OpenEngineSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (EngineList.SelectedItem is not EngineStatus engine) return;
+        var url = engine.Manifest.Repository;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) return;
+        try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
+        catch (Exception error) { SetStatus("Could not open link: " + error.Message, isError: true); }
     }
 
     private async void RunEngine_Click(object sender, RoutedEventArgs e)
