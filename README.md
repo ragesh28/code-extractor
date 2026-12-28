@@ -1,6 +1,8 @@
 # EXE Workbench V2
 
-In File Explorer, double-click **Open EXE Workbench.cmd** in the project folder to launch the published app.
+In File Explorer, double-click **Open EXE Workbench.cmd** in the project folder to launch the published app (on a fresh clone or ZIP download, it automatically builds `artifacts\ExeWorkbench-v2.8-win-x64\ExeWorkbench.exe` using the .NET 10 SDK).
+
+> **Note for GitHub downloads:** `final-round-desktop-3.0.8-setup.exe` is stored in Git LFS. GitHub's **Download ZIP** includes a 134-byte LFS pointer file instead of the 167 MB installer (which Windows cannot run). Use `git clone` + `git lfs pull`, or download the raw binary directly from GitHub.
 
 Open an EXE, DLL, MSI, ZIP, CAB, 7Z, or ASAR by browsing, dropping it onto the window, or copying it in Explorer and selecting **Paste file**. Analysis runs locally and reads the file as data.
 
@@ -36,7 +38,7 @@ Generated C# and C-like pseudocode can differ from the original source. The work
 The published x64 EXE runs with the .NET 10 Desktop Runtime. The SDK is required to build.
 
 ```powershell
-dotnet publish ./src/ExeWorkbench/ExeWorkbench.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=embedded -o ./artifacts/ExeWorkbench-v2.7-win-x64
+dotnet publish ./src/ExeWorkbench/ExeWorkbench.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=embedded -o ./artifacts/ExeWorkbench-v2.8-win-x64
 ```
 
 Install [7-Zip](https://www.7-zip.org/) for archive and MSI extraction. The other tools can be installed per user. ScanCode needs Python, and the setup places a compatible Node.js build alongside REA. Basic .NET decompilation, available installer extraction, and notice discovery also work with the optional report engines absent.
