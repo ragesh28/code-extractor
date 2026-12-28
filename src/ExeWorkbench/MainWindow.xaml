@@ -25,7 +25,7 @@
         <DataTemplate DataType="{x:Type core:WorkspaceSearchHit}">
             <StackPanel Margin="0,1,0,4">
                 <TextBlock FontSize="11" ToolTip="{Binding Location}" Foreground="{StaticResource MutedBrush}">
-                    <Run Text="● " Foreground="{StaticResource AccentBrush}"/><Run Text="{Binding Line, Mode=OneWay}"/><Run Text=":"/><Run Text="{Binding Column, Mode=OneWay}"/>
+                    <Run Text="● " Foreground="{StaticResource AccentBrush}"/><Run Text="{Binding DisplayPosition, Mode=OneWay}"/>
                 </TextBlock>
                 <TextBlock FontFamily="Cascadia Mono, Consolas" TextTrimming="CharacterEllipsis" ToolTip="{Binding Excerpt}">
                     <Run Text="{Binding BeforeMatch, Mode=OneWay}"/><Run Text="{Binding DisplayMatch, Mode=OneWay}"
@@ -153,6 +153,10 @@
                                 Margin="8,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"/>
                         <Button x:Name="FormatButton" DockPanel.Dock="Right" Content="Format code" Click="Format_Click" MinHeight="25" Padding="7,3"
                                 Margin="8,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"/>
+                        <Button x:Name="StringsButton" DockPanel.Dock="Right" Content="Show strings" Click="Strings_Click" MinHeight="25" Padding="7,3"
+                                Margin="8,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"/>
+                        <Button x:Name="MetadataButton" DockPanel.Dock="Right" Content="Metadata" Click="Metadata_Click" MinHeight="25" Padding="7,3"
+                                Margin="8,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"/>
                         <Button x:Name="HexButton" DockPanel.Dock="Right" Content="Show hex" Click="Hex_Click" MinHeight="25" Padding="7,3"
                                 Margin="8,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"/>
                         <Button x:Name="AppCodeButton" DockPanel.Dock="Right" Content="App code" Click="AppCode_Click" MinHeight="25" Padding="7,3"
@@ -248,12 +252,18 @@
                         </StackPanel>
                         <WrapPanel Grid.Row="2" Margin="0,8,0,0">
                             <CheckBox x:Name="SearchMatchCase" Content="Match case" Checked="SearchOption_Changed" Unchecked="SearchOption_Changed"
-                                      Foreground="{StaticResource TextBrush}" Margin="0,0,12,4"/>
-                            <CheckBox x:Name="SearchIgnoreSpaces" Content="Ignore spaces" Foreground="{StaticResource TextBrush}"
+                                      Foreground="{StaticResource TextBrush}" Margin="0,0,10,4"/>
+                            <CheckBox x:Name="SearchIgnoreSpaces" Content="Ignore spaces &amp; symbols" Foreground="{StaticResource TextBrush}"
                                       Checked="SearchOption_Changed" Unchecked="SearchOption_Changed"
-                                      ToolTip="Match both FinalRound AI and Final Round AI" Margin="0,0,0,4"/>
+                                      ToolTip="Match Final Round, FinalRound, final-round, and Final_Round" Margin="0,0,10,4"/>
+                            <CheckBox x:Name="SearchIncludeBinary" Content="Binary files" IsChecked="True" Foreground="{StaticResource TextBrush}"
+                                      Checked="SearchOption_Changed" Unchecked="SearchOption_Changed"
+                                      ToolTip="Scan ASCII and UTF-16LE strings inside EXE, DLL, NODE, and source installer files" Margin="0,0,10,4"/>
+                            <CheckBox x:Name="SearchIncludeFilenames" Content="Filenames" IsChecked="True" Foreground="{StaticResource TextBrush}"
+                                      Checked="SearchOption_Changed" Unchecked="SearchOption_Changed"
+                                      ToolTip="Also match recovered file names" Margin="0,0,0,4"/>
                         </WrapPanel>
-                        <TextBlock Grid.Row="3" x:Name="SearchSummary" Text="Search all recovered text files."
+                        <TextBlock Grid.Row="3" x:Name="SearchSummary" Text="Search text, binary strings, installer scripts, and filenames."
                                    Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,8,0,8"/>
                         <ListBox Grid.Row="4" x:Name="SearchResults" AutomationProperties.Name="Workspace search results"
                                  KeyDown="SearchResults_KeyDown" PreviewMouseLeftButtonUp="SearchResults_Click"
@@ -284,6 +294,40 @@
                         <TextBox Grid.Row="2" x:Name="ReportText" AutomationProperties.Name="Analysis report" Text="EXE Workbench uses static analysis."
                                  IsReadOnly="True" FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap"
                                  VerticalScrollBarVisibility="Auto"/>
+                    </Grid>
+                </TabItem>
+                <TabItem Header="Engines">
+                    <Grid Margin="12,13">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <TextBlock Text="Decompilers &amp; Plugins" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                        <TextBlock Grid.Row="1" x:Name="EngineSummary" Text="Run installed engines on the selected file, or import a GitHub repo manifest (exeworkbench-engine.json)."
+                                   Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                        <ListBox Grid.Row="2" x:Name="EngineList" AutomationProperties.Name="Analysis engines" SelectionChanged="EngineList_SelectionChanged">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="0,2">
+                                        <DockPanel>
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding StatusLabel}" Foreground="{StaticResource AccentBrush}" FontSize="11" Margin="6,0,0,0"/>
+                                            <TextBlock Text="{Binding Manifest.Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                        </DockPanel>
+                                        <TextBlock Text="{Binding Manifest.Description}" Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <WrapPanel Grid.Row="3" Margin="0,8,0,6">
+                            <Button x:Name="RunEngineButton" Content="Run on file" Click="RunEngine_Click" IsEnabled="False" Margin="0,0,6,4"/>
+                            <Button x:Name="RefreshEnginesButton" Content="Refresh" Click="RefreshEngines_Click" Margin="0,0,0,4"/>
+                        </WrapPanel>
+                        <StackPanel Grid.Row="4">
+                            <TextBlock Text="Import GitHub repo manifest" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,0,0,3"/>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" x:Name="ImportEngineButton" Content="Import" Click="ImportEngine_Click" Margin="6,0,0,0"/>
+                                <TextBox x:Name="EngineRepoBox" AutomationProperties.Name="GitHub repository URL" ToolTip="owner/repo or https://github.com/owner/repo containing exeworkbench-engine.json" VerticalContentAlignment="Center"/>
+                            </DockPanel>
+                            <TextBlock Text="Install curated engines: tools/Install-Engines.ps1 -Engine Rizin,Pycdc,GoReSym,Jadx"
+                                       Foreground="{StaticResource MutedBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                        </StackPanel>
                     </Grid>
                 </TabItem>
             </TabControl>

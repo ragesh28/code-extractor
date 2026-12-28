@@ -20,6 +20,7 @@ internal static class NativeDecompiler
             throw new InvalidOperationException("Ghidra is unavailable. Run tools/Install-Engines.ps1 -Engine Ghidra.");
         var stage = Directory.CreateTempSubdirectory("Workbench-ghidra-").FullName;
         var output = Path.Combine(stage, "pseudocode.c");
+        var indexOutput = Path.Combine(stage, "functions.json");
         try
         {
             var result = await ExternalTools.CaptureAsync(new ToolCommand(java),
@@ -28,9 +29,9 @@ internal static class NativeDecompiler
                  "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow",
                  "-Djava.system.class.loader=ghidra.GhidraClassLoader", "-cp", launcher,
                  "ghidra.Ghidra", "ghidra.app.util.headless.AnalyzeHeadless",
-                 stage, "Workbench", "-import", source, "-deleteProject", "-analysisTimeoutPerFile", "160", "-max-cpu", "4",
-                 "-scriptPath", ExternalTools.ScriptRoot, "-postScript", "ExportWorkbench.java", output],
-                TimeSpan.FromMinutes(5), cancellationToken, outputLimit: 8 * 1024 * 1024);
+                 stage, "Workbench", "-import", source, "-deleteProject", "-analysisTimeoutPerFile", "240", "-max-cpu", "4",
+                 "-scriptPath", ExternalTools.ScriptRoot, "-postScript", "ExportWorkbench.java", output, "300", indexOutput],
+                TimeSpan.FromMinutes(8), cancellationToken, outputLimit: 16 * 1024 * 1024);
             if (result.ExitCode != 0 || !File.Exists(output))
             {
                 var reason = (result.Error.Length == 0 ? result.Output : result.Error).Trim();
@@ -43,6 +44,11 @@ internal static class NativeDecompiler
             var destination = WorkspacePaths.Resolve(workspace.FilesRoot, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             File.Move(output, destination, overwrite: true);
+            if (File.Exists(indexOutput))
+            {
+                var indexDestination = WorkspacePaths.Resolve(workspace.FilesRoot, Path.Combine("Native pseudocode", fileName + ".functions.json"));
+                File.Move(indexOutput, indexDestination, overwrite: true);
+            }
             return new WorkspaceFile(relative, new FileInfo(destination).Length);
         }
         finally { Directory.Delete(stage, recursive: true); }

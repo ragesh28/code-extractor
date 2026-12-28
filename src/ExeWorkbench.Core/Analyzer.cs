@@ -2,20 +2,24 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
 
+using ExeWorkbench.Core.Plugins;
+
 namespace ExeWorkbench.Core;
 
 public sealed class Analyzer
 {
     private static readonly HashSet<string> InputTypes = new(StringComparer.OrdinalIgnoreCase)
-    { ".exe", ".dll", ".node", ".msi", ".zip", ".cab", ".7z", ".asar" };
+    { ".exe", ".dll", ".node", ".msi", ".zip", ".cab", ".7z", ".asar", ".apk", ".dex", ".jar", ".pyc", ".marshal" };
 
     public static bool CanScanLicenses => ExternalTools.ScanCode is not null;
+    public static IReadOnlyList<EngineStatus> ListEngines() => EngineRegistry.ListEngines();
+    public static IReadOnlyList<EngineStatus> EnginesFor(string path) => EngineRegistry.ForFile(path);
 
     public async Task<AnalysisWorkspace> AnalyzeAsync(string source, IProgress<string>? progress, CancellationToken cancellationToken)
     {
         source = Path.GetFullPath(source);
         if (!InputTypes.Contains(Path.GetExtension(source)))
-            throw new ArgumentException("Choose a Windows EXE, DLL, NODE, MSI, ZIP, CAB, 7Z, or ASAR file.", nameof(source));
+            throw new ArgumentException("Choose a Windows EXE, DLL, NODE, MSI, ZIP, CAB, 7Z, ASAR, APK, DEX, JAR, PYC, or MARSHAL file.", nameof(source));
         if (!File.Exists(source)) throw new FileNotFoundException("The selected file is unavailable.", source);
 
         progress?.Report("Checking for a saved workspace…");
@@ -27,7 +31,16 @@ public sealed class Analyzer
         if (companion is null || companionFingerprint is not null)
         {
             var previous = await WorkspaceHistory.ReopenAsync(source, fingerprint, companionFingerprint, sourceSize, cancellationToken);
-            if (previous is not null) return previous;
+            if (previous is not null)
+            {
+                if (!Directory.Exists(Path.Combine(previous.FilesRoot, "Installer script")))
+                {
+                    var recoveredScripts = await NsisHeaderReader.ExtractAllAsync(source, previous, cancellationToken);
+                    if (recoveredScripts > 0)
+                        previous.Notes.Add($"Extracted {recoveredScripts} NSIS installer script string table(s) for search.");
+                }
+                return previous;
+            }
         }
 
         var workspace = new AnalysisWorkspace(source, WorkspacePaths.NewWorkspace());
@@ -84,11 +97,32 @@ public sealed class Analyzer
                 progress?.Report("Checking installer and archive formats…");
                 try
                 {
-                    if (Path.GetExtension(source).Equals(".asar", StringComparison.OrdinalIgnoreCase))
+                    var ext = Path.GetExtension(source);
+                    if (ext.Equals(".asar", StringComparison.OrdinalIgnoreCase))
                     {
                         var report = await PackageTools.ExtractAsarAsync(source, Path.Combine(workspace.FilesRoot, "Electron files"), cancellationToken);
                         workspace.Reports.Add(new AnalysisReport("Electron ASAR", report));
                         workspace.Format = "Electron ASAR package";
+                    }
+                    else if (ext.Equals(".pyc", StringComparison.OrdinalIgnoreCase) || ext.Equals(".marshal", StringComparison.OrdinalIgnoreCase))
+                    {
+                        workspace.Format = "Python bytecode";
+                        var copied = WorkspacePaths.Resolve(workspace.FilesRoot, Path.GetFileName(source));
+                        File.Copy(source, copied, overwrite: true);
+                        workspace.Notes.Add("Select Engines → Decompyle++ (pycdc) to decompile Python bytecode into .py source.");
+                    }
+                    else if (ext.Equals(".apk", StringComparison.OrdinalIgnoreCase) || ext.Equals(".dex", StringComparison.OrdinalIgnoreCase) ||
+                             ext.Equals(".jar", StringComparison.OrdinalIgnoreCase))
+                    {
+                        workspace.Format = ext.Equals(".jar", StringComparison.OrdinalIgnoreCase) ? "Java JAR archive" : "Android package";
+                        var copied = WorkspacePaths.Resolve(workspace.FilesRoot, Path.GetFileName(source));
+                        File.Copy(source, copied, overwrite: true);
+                        if (EngineRegistry.Find("jadx") is { Installed: true } jadx)
+                        {
+                            progress?.Report("Decompiling with jadx…");
+                            await EngineRegistry.RunAsync(jadx, source, workspace, null, cancellationToken);
+                        }
+                        else workspace.Notes.Add("Install jadx (Engines tab or tools/Install-Engines.ps1 -Engine Jadx) to decompile to Java source.");
                     }
                     else
                     {
@@ -101,7 +135,7 @@ public sealed class Analyzer
                         workspace.Format = await PackageTools.TryWrappedExecutableAsync(source, workspace, detected.Item2, progress, cancellationToken)
                             ?? "Windows PE executable";
                         if (workspace.Format == "Windows PE executable")
-                            workspace.Notes.Add("Select Native code to generate a sample of C-like pseudocode with Ghidra.");
+                            workspace.Notes.Add("Select Native code to generate C-like pseudocode with Ghidra, or use Engines for Rizin / GoReSym.");
                     }
                 }
                 catch (Exception error) when (IsToolFailure(error) || error is InvalidOperationException)
@@ -109,6 +143,11 @@ public sealed class Analyzer
             }
 
             await PackageTools.ExpandNestedAsync(workspace, progress, cancellationToken);
+            progress?.Report("Extracting installer script headers…");
+            var nsisScripts = await NsisHeaderReader.ExtractAllAsync(source, workspace, cancellationToken);
+            if (nsisScripts > 0)
+                workspace.Notes.Add($"Extracted {nsisScripts} NSIS installer script string table(s) for search.");
+
             progress?.Report("Collecting metadata and license evidence…");
             var metadataTask = ToolReportsAsync(source, assembly, architecture is not null, cancellationToken);
             var noticesTask = LicenseInspector.FindNoticesAsync(workspace, cancellationToken);
@@ -127,6 +166,8 @@ public sealed class Analyzer
                 if (!string.IsNullOrWhiteSpace(version.FileVersion)) summary.Add($"File version: {version.FileVersion}");
             }
             workspace.Reports.Insert(0, new AnalysisReport("File summary", string.Join(Environment.NewLine, summary)));
+            if (architecture is not null && PeMetadataReader.FormatReport(source) is { } peMetadata)
+                workspace.Reports.Insert(1, new AnalysisReport("PE metadata (built-in)", peMetadata));
             var identification = await detection;
             if (identification.Item2 is { } identified) workspace.Reports.Add(new AnalysisReport(identification.Item1, identified));
             if (identification.Item3 is { } identificationError) workspace.Notes.Add(identificationError);
@@ -154,6 +195,10 @@ public sealed class Analyzer
             throw;
         }
     }
+
+    public Task<WorkspaceFile> RunEngineAsync(AnalysisWorkspace workspace, WorkspaceFile? file, EngineStatus engine,
+        CancellationToken cancellationToken, string? symbol = null) =>
+        EngineRegistry.RunAsync(engine, file is null ? workspace.Source : workspace.OriginalPath(file), workspace, symbol, cancellationToken);
 
     public static bool CanDecompileNative(AnalysisWorkspace workspace, WorkspaceFile? file)
     {

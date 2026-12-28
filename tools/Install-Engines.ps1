@@ -1,9 +1,13 @@
 [CmdletBinding()]
-param([ValidateSet('REA', 'DiE', 'Inno', 'ScanCode', 'Electron', 'PE', 'Ghidra')][string[]] $Engine = @('REA', 'DiE', 'Inno', 'ScanCode', 'Electron', 'PE', 'Ghidra'))
+param([ValidateSet('REA', 'DiE', 'Inno', 'ScanCode', 'Electron', 'PE', 'Ghidra', 'Rizin', 'Pycdc', 'GoReSym', 'Jadx', 'Webcrack', 'All')][string[]] $Engine = @('REA', 'DiE', 'Inno', 'ScanCode', 'Electron', 'PE', 'Ghidra'))
 
 $ErrorActionPreference = 'Stop'
 $engineRoot = Join-Path $env:LOCALAPPDATA 'ExeWorkbench/Tools'
 New-Item -ItemType Directory -Path $engineRoot -Force | Out-Null
+
+if ($Engine -contains 'All') {
+    $Engine = @('REA', 'DiE', 'Inno', 'ScanCode', 'Electron', 'PE', 'Ghidra', 'Rizin', 'Pycdc', 'GoReSym', 'Jadx', 'Webcrack')
+}
 
 function Get-EngineArchive([string] $Uri, [string] $Folder, [string] $Sha256) {
     $download = Join-Path $engineRoot ([guid]::NewGuid().ToString() + '.zip')
@@ -26,11 +30,16 @@ function Get-EngineArchive([string] $Uri, [string] $Folder, [string] $Sha256) {
     }
 }
 
-function Install-ReleaseAsset([string] $Repo, [string] $Tag, [string] $Name, [string] $Folder) {
-    $release = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/tags/$Tag"
-    $asset = $release.assets | Where-Object name -eq $Name | Select-Object -First 1
-    if (!$asset) { throw "Release asset $Name is missing." }
-    $sha = if ($asset.digest -like 'sha256:*') { $asset.digest.Substring(7) } else { '' }
+function Install-ReleaseAsset([string] $Repo, [string] $Tag, [string] $Name, [string] $Folder, [string] $ExpectedSha256 = '') {
+    $endpoint = if ($Tag -eq 'latest') {
+        "https://api.github.com/repos/$Repo/releases/latest"
+    } else {
+        "https://api.github.com/repos/$Repo/releases/tags/$Tag"
+    }
+    $release = Invoke-RestMethod $endpoint -Headers @{ 'User-Agent' = 'ExeWorkbench/2.8' }
+    $asset = $release.assets | Where-Object { $_.name -like $Name } | Select-Object -First 1
+    if (!$asset) { throw "Release asset matching '$Name' is missing in $Repo ($Tag)." }
+    $sha = if ($ExpectedSha256) { $ExpectedSha256 } elseif ($asset.digest -like 'sha256:*') { $asset.digest.Substring(7) } else { '' }
     Get-EngineArchive $asset.browser_download_url $Folder $sha
 }
 
@@ -81,6 +90,25 @@ foreach ($item in $Engine) {
         'Ghidra' {
             Install-ReleaseAsset 'adoptium/temurin25-binaries' 'jdk-25.0.5.1+2' 'OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip' 'java'
             Install-ReleaseAsset 'NationalSecurityAgency/ghidra' 'Ghidra_12.2_build' 'ghidra_12.2_PUBLIC_20261016.zip' 'ghidra'
+        }
+        'Rizin' {
+            Install-ReleaseAsset 'rizinorg/rizin' 'v0.9.1' 'rizin-windows-shared64-v0.9.1.zip' 'rizin' '45ffa004e26653eaee8d262b8e6eeae09402a7d319c1f20a2ba794bd6af1cc28'
+        }
+        'Pycdc' {
+            Install-ReleaseAsset 'extremecoders-re/decompyle-builds' 'latest' '*win*.zip' 'pycdc'
+        }
+        'GoReSym' {
+            Install-ReleaseAsset 'mandiant/GoReSym' 'latest' 'GoReSym-windows.zip' 'goresym' 'c051f182412197d834bd3cbd91424831b7aadb85dfe6548603873672560a8dea'
+        }
+        'Jadx' {
+            Install-ReleaseAsset 'skylot/jadx' 'v1.5.7' 'jadx-1.5.7.zip' 'jadx' '1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3'
+        }
+        'Webcrack' {
+            $nodeExe = Join-Path $engineRoot 'node/node-v24.22.1-win-x64/node.exe'
+            if (!(Test-Path -LiteralPath $nodeExe)) { throw 'Install Electron or REA first to provide Node.js.' }
+            $npmCli = Join-Path (Split-Path $nodeExe) 'node_modules/npm/bin/npm-cli.js'
+            & $nodeExe $npmCli install --prefix (Join-Path $engineRoot 'webcrack') --omit=dev --no-fund --no-audit --ignore-scripts webcrack@2.16.0
+            if ($LASTEXITCODE -ne 0) { throw 'webcrack installation failed.' }
         }
         'ScanCode' {
             $scanDir = Join-Path $engineRoot 'scancode'

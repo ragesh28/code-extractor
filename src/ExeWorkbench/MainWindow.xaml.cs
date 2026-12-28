@@ -12,6 +12,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using ExeWorkbench.Core;
+using ExeWorkbench.Core.Plugins;
 using ICSharpCode.AvalonEdit.Document;
 using ICSharpCode.AvalonEdit.Highlighting;
 using ICSharpCode.AvalonEdit.Search;
@@ -36,8 +37,10 @@ public partial class MainWindow : Window
     private IReadOnlyList<LicenseComponent> _licenseComponents = [];
     private Encoding? _encoding;
     private string? _hexPreview;
+    private string? _stringsPreview;
+    private string? _metadataPreview;
     private string? _binarySummary;
-    private bool _showHex;
+    private string _binaryViewMode = "summary";
     private bool _showingSearchExcerpt;
     private CancellationTokenSource? _operation;
     private CancellationTokenSource? _licenseScan;
@@ -64,6 +67,7 @@ public partial class MainWindow : Window
         Editor.Document.UndoStack.PropertyChanged += EditorHistory_Changed;
         Loaded += async (_, _) =>
         {
+            RefreshEngines();
             var args = Environment.GetCommandLineArgs();
             if (args.Length == 2 && File.Exists(args[1])) await OpenAsync(args[1]);
         };
@@ -86,9 +90,9 @@ public partial class MainWindow : Window
         if (_operation is not null) return;
         var dialog = new OpenFileDialog
         {
-            Title = "Open a Windows application or installer",
+            Title = "Open a Windows application, installer, or package",
             CheckFileExists = true,
-            Filter = "Windows apps and installers|*.exe;*.dll;*.node;*.msi;*.zip;*.cab;*.7z;*.asar|All files|*.*"
+            Filter = "Apps, installers & packages|*.exe;*.dll;*.node;*.msi;*.zip;*.cab;*.7z;*.asar;*.apk;*.dex;*.jar;*.pyc;*.marshal|All files|*.*"
         };
         if (dialog.ShowDialog(this) == true) await OpenAsync(dialog.FileName);
     }
@@ -337,11 +341,27 @@ public partial class MainWindow : Window
         if (_workspace is null) return;
         try
         {
-            var path = _workspace.CurrentPath(file);
-            var showExcerpt = hit is not null && new FileInfo(path).Length > AnalysisWorkspace.EditorTextLimit;
-            var preview = showExcerpt
-                ? new FilePreview($"Read-only search excerpt · line {hit!.Line:N0}\r\n\r\n{hit.Excerpt}", null)
-                : await Task.Run(() => AnalysisWorkspace.PreviewAsync(path));
+            var isSourceHit = hit?.IsSourceFile == true;
+            var path = isSourceHit ? _workspace.Source : _workspace.CurrentPath(file);
+            var isBinaryHit = hit?.Kind == WorkspaceSearchHitKind.Binary;
+            var showExcerpt = hit is not null && (isBinaryHit || (!isSourceHit && new FileInfo(path).Length > AnalysisWorkspace.EditorTextLimit));
+            FilePreview preview;
+            if (isBinaryHit)
+            {
+                var context = await Task.Run(() => BinaryStrings.ReadContextAsync(path, hit!.ByteOffset, hit.MatchEncoding, CancellationToken.None));
+                preview = new FilePreview(
+                    $"Binary match · {file.RelativePath} @ 0x{hit!.ByteOffset:X} ({hit.MatchEncoding})\r\n\r\n" +
+                    $"{hit.Excerpt}\r\n\r\nDecoded context:\r\n{context}\r\n\r\n" +
+                    "Binary files are read-only in Workspace Search. Use Show strings, Metadata, or Show hex to inspect further.", null);
+            }
+            else if (showExcerpt)
+            {
+                preview = new FilePreview($"Read-only search excerpt · line {hit!.Line:N0}\r\n\r\n{hit.Excerpt}", null);
+            }
+            else
+            {
+                preview = await Task.Run(() => AnalysisWorkspace.PreviewAsync(path));
+            }
             _changingEditor = true;
             try
             {
@@ -354,31 +374,38 @@ public partial class MainWindow : Window
                 var extension = Path.GetExtension(file.RelativePath);
                 Editor.SyntaxHighlighting = _encoding is null ? null : DarkHighlighting.ForExtension(extension);
                 Editor.IsReadOnly = _encoding is null;
-                _showHex = false;
-                _showingSearchExcerpt = showExcerpt;
+                _binaryViewMode = "summary";
+                _stringsPreview = null;
+                _metadataPreview = null;
+                _showingSearchExcerpt = showExcerpt && !isBinaryHit;
                 _hexPreview = null;
                 _binarySummary = null;
                 if (!showExcerpt && _encoding is null && Analyzer.IsWindowsBinaryPath(file.RelativePath))
                 {
                     _hexPreview = preview.Text;
-                    var recovery = Analyzer.CanRecover(_workspace, file)
+                    var recovery = !isSourceHit && Analyzer.CanRecover(_workspace, file)
                         ? "Select Recover C# to decompile the .NET assembly."
-                        : Analyzer.CanDecompileNative(_workspace, file)
+                        : Analyzer.CanDecompileNative(_workspace, isSourceHit ? null : file)
                             ? "Select Native code to generate C-like pseudocode with Ghidra."
-                            : "This build has no code recovery action for this file.";
+                            : "Use Show strings, Metadata, or the Engines tab to inspect this binary.";
                     var appCode = _appCode is null ? "" : "\r\nSelect App code to open the packaged application JavaScript.";
                     var kind = extension.Equals(".node", StringComparison.OrdinalIgnoreCase) ? "Native Node.js add-on" : "Compiled Windows file";
                     _binarySummary = $"{kind} · {Path.GetFileName(file.RelativePath)}\r\n\r\n" +
-                        $"Saved at\r\n{_workspace.OriginalPath(file)}\r\n\r\n{recovery}{appCode}\r\n\r\nSelect Show hex to inspect the file bytes.";
+                        $"Saved at\r\n{path}\r\n\r\n{recovery}{appCode}\r\n\r\nSelect Show strings, Metadata, or Show hex to inspect the binary.";
                 }
-                Editor.Text = _binarySummary ?? preview.Text;
+                else if (isBinaryHit)
+                {
+                    _hexPreview = "";
+                    _binarySummary = preview.Text;
+                }
+                Editor.Text = isBinaryHit ? preview.Text : (_binarySummary ?? preview.Text);
                 Editor.Document.UndoStack.ClearAll();
                 Editor.Document.UndoStack.MarkAsOriginalFile();
                 Editor.ScrollToHome();
                 Editor.Visibility = Visibility.Visible;
                 DropTarget.Visibility = Visibility.Collapsed;
-                DocumentName.ToolTip = _workspace.CurrentPath(file);
-                SelectTreeNode(file);
+                DocumentName.ToolTip = path;
+                if (!isSourceHit) SelectTreeNode(file);
                 UpdateControls();
             }
             finally { _changingEditor = false; }
@@ -395,8 +422,10 @@ public partial class MainWindow : Window
         _document = null;
         _encoding = null;
         _hexPreview = null;
+        _stringsPreview = null;
+        _metadataPreview = null;
         _binarySummary = null;
-        _showHex = false;
+        _binaryViewMode = "summary";
         _showingSearchExcerpt = false;
         _dirty = false;
         _autosaveFailed = false;
@@ -732,26 +761,25 @@ public partial class MainWindow : Window
 
         var matchCase = SearchMatchCase.IsChecked == true;
         var ignoreSpaces = SearchIgnoreSpaces.IsChecked == true;
+        var includeBinary = SearchIncludeBinary.IsChecked == true;
+        var includeFilenames = SearchIncludeFilenames.IsChecked == true;
+        var options = new WorkspaceSearchOptions(matchCase, ignoreSpaces, includeBinary, includeFilenames, IncludeSourceFile: true);
         var files = _files;
         var draft = _dirty ? Editor.Text : null;
         var selectedFile = _document;
         _searchSubmitted = true;
         SearchResults.ItemsSource = null;
-        SearchSummary.Text = "Searching recovered text files…";
+        SearchSummary.Text = includeBinary ? "Searching text, binary strings, installer scripts, and filenames…" : "Searching recovered text files…";
         using var operation = BeginOperation("Searching the workspace…");
         try
         {
-            var result = await Task.Run(() => WorkspaceSearch.FindAsync(workspace, files, query, matchCase, operation.Token, selectedFile, draft, ignoreSpaces),
+            var result = await Task.Run(() => WorkspaceSearch.FindAsync(workspace, files, query, options, operation.Token, selectedFile, draft),
                 operation.Token);
             var groups = new ListCollectionView(result.Hits.ToList());
             groups.GroupDescriptions.Add(new PropertyGroupDescription(nameof(WorkspaceSearchHit.File)));
             SearchResults.ItemsSource = groups;
             SearchResults.SelectedIndex = result.Hits.Count > 0 ? 0 : -1;
-            SearchSummary.Text = $"{result.Matches:N0} matches in {result.MatchedFiles:N0} files" +
-                (matchCase ? " · Case-sensitive" : "") +
-                (ignoreSpaces ? " · Ignoring spaces" : "") +
-                (result.Matches > result.Hits.Count ? $" · Showing the first {result.Hits.Count:N0}" : "") +
-                (result.UnreadableFiles > 0 ? $" · {result.UnreadableFiles:N0} files could not be read" : "");
+            SearchSummary.Text = result.FormatSummary(options);
             SetStatus("Workspace search complete.");
         }
         catch (OperationCanceledException) { SearchSummary.Text = "Search canceled."; SetStatus("Workspace search canceled."); }
@@ -865,13 +893,136 @@ public partial class MainWindow : Window
         if (file is not null) await NavigateAsync(file, line, revealInTree: true);
     }
 
-    private void Hex_Click(object sender, RoutedEventArgs e)
+    private async void Hex_Click(object sender, RoutedEventArgs e)
     {
-        if (_operation is not null || _hexPreview is null) return;
-        _showHex = !_showHex;
-        Editor.Text = _showHex ? _hexPreview : _binarySummary;
+        if (_operation is not null || _hexPreview is null || _workspace is null || _document is null) return;
+        if (_binaryViewMode == "hex")
+        {
+            _binaryViewMode = "summary";
+            Editor.Text = _binarySummary;
+        }
+        else
+        {
+            if (_hexPreview.Length == 0)
+            {
+                var path = File.Exists(_workspace.OriginalPath(_document)) ? _workspace.CurrentPath(_document) : _workspace.Source;
+                var preview = await Task.Run(() => AnalysisWorkspace.PreviewAsync(path));
+                _hexPreview = preview.Text;
+            }
+            _binaryViewMode = "hex";
+            Editor.Text = _hexPreview;
+        }
         Editor.ScrollToHome();
         UpdateControls();
+    }
+
+    private async void Strings_Click(object sender, RoutedEventArgs e)
+    {
+        if (_operation is not null || _workspace is null || _document is null) return;
+        if (_binaryViewMode == "strings")
+        {
+            _binaryViewMode = "summary";
+            Editor.Text = _binarySummary;
+            Editor.ScrollToHome();
+            UpdateControls();
+            return;
+        }
+        var path = _document.RelativePath.Equals(Path.GetFileName(_workspace.Source), StringComparison.OrdinalIgnoreCase) &&
+            !File.Exists(_workspace.OriginalPath(_document)) ? _workspace.Source : _workspace.CurrentPath(_document);
+        using var operation = BeginOperation("Extracting printable strings…");
+        try
+        {
+            _stringsPreview ??= await Task.Run(() => BinaryStrings.ReadStringsPreviewAsync(path, operation.Token), operation.Token);
+            _binaryViewMode = "strings";
+            Editor.Text = _stringsPreview;
+            Editor.ScrollToHome();
+            SetStatus("Showing ASCII and UTF-16LE strings.");
+        }
+        catch (OperationCanceledException) { SetStatus("String extraction canceled."); }
+        catch (Exception error) { SetStatus("Could not read strings: " + error.Message, isError: true); }
+        finally { EndOperation(); }
+    }
+
+    private async void Metadata_Click(object sender, RoutedEventArgs e)
+    {
+        if (_operation is not null || _workspace is null || _document is null) return;
+        if (_binaryViewMode == "metadata")
+        {
+            _binaryViewMode = "summary";
+            Editor.Text = _binarySummary;
+            Editor.ScrollToHome();
+            UpdateControls();
+            return;
+        }
+        var path = _document.RelativePath.Equals(Path.GetFileName(_workspace.Source), StringComparison.OrdinalIgnoreCase) &&
+            !File.Exists(_workspace.OriginalPath(_document)) ? _workspace.Source : _workspace.CurrentPath(_document);
+        _metadataPreview ??= await Task.Run(() => PeMetadataReader.FormatReport(path) ?? "No PE header metadata was found in this file.");
+        _binaryViewMode = "metadata";
+        Editor.Text = _metadataPreview;
+        Editor.ScrollToHome();
+        UpdateControls();
+    }
+
+    private void RefreshEngines()
+    {
+        var engines = Analyzer.ListEngines();
+        EngineList.ItemsSource = engines;
+        var installed = engines.Count(item => item.Installed);
+        EngineSummary.Text = $"{installed} of {engines.Count} engines installed. Select a binary and click Run on file, or import a GitHub repo manifest (exeworkbench-engine.json).";
+        UpdateEngineButton();
+    }
+
+    private void EngineList_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateEngineButton();
+    private void RefreshEngines_Click(object sender, RoutedEventArgs e) => RefreshEngines();
+
+    private void UpdateEngineButton()
+    {
+        if (RunEngineButton is null) return;
+        var selected = EngineList.SelectedItem as EngineStatus;
+        RunEngineButton.IsEnabled = _operation is null && _workspace is not null && selected is { Installed: true };
+    }
+
+    private async void RunEngine_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workspace is not { } workspace || _operation is not null || EngineList.SelectedItem is not EngineStatus engine) return;
+        using var operation = BeginOperation($"Running {engine.Manifest.Name}…");
+        try
+        {
+            var targetFile = _document is not null && File.Exists(workspace.OriginalPath(_document)) ? _document : null;
+            var output = await _analyzer.RunEngineAsync(workspace, targetFile, engine, operation.Token);
+            FilterBox.Clear();
+            RefreshWorkspace();
+            await LoadAsync(output);
+            SetStatus($"{engine.Manifest.Name} output saved in the file tree.");
+        }
+        catch (OperationCanceledException) { SetStatus($"{engine.Manifest.Name} canceled."); }
+        catch (Exception error) { SetStatus($"{engine.Manifest.Name} failed: " + error.Message, isError: true); }
+        finally { EndOperation(); }
+    }
+
+    private async void ImportEngine_Click(object sender, RoutedEventArgs e)
+    {
+        if (_operation is not null) return;
+        var repo = EngineRepoBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(repo))
+        {
+            EngineSummary.Text = "Enter owner/repo or a GitHub URL containing exeworkbench-engine.json.";
+            return;
+        }
+        using var operation = BeginOperation("Checking GitHub repository for engine manifest…");
+        try
+        {
+            var manifest = await EngineRegistry.ImportManifestFromGitHubAsync(repo, operation.Token);
+            EngineRepoBox.Clear();
+            RefreshEngines();
+            SetStatus($"Imported engine manifest: {manifest.Name} ({manifest.Id}).");
+        }
+        catch (Exception error)
+        {
+            EngineSummary.Text = error.Message;
+            SetStatus("Could not import engine manifest.", isError: true);
+        }
+        finally { EndOperation(); }
     }
 
     private void Report_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -940,7 +1091,7 @@ public partial class MainWindow : Window
         ScanStatus.Visibility = _licenseScan is null ? Visibility.Collapsed : Visibility.Visible;
         SearchButton.IsEnabled = available && _files.Count > 0;
         ReplaceAllButton.IsEnabled = available && _files.Count > 0;
-        SearchMatchCase.IsEnabled = SearchIgnoreSpaces.IsEnabled = available;
+        SearchMatchCase.IsEnabled = SearchIgnoreSpaces.IsEnabled = SearchIncludeBinary.IsEnabled = SearchIncludeFilenames.IsEnabled = available;
         OpenMatchButton.IsEnabled = available && SearchResults.SelectedItem is WorkspaceSearchHit or WorkspaceReplacement;
         ManifestButton.IsEnabled = available && _appManifest is not null;
         MainPageButton.IsEnabled = available && _mainPage is not null;
@@ -951,14 +1102,20 @@ public partial class MainWindow : Window
         ComponentCodeButton.IsEnabled = available && _componentCode is not null;
         AppCodeButton.Visibility = _appCode is null ? Visibility.Collapsed : Visibility.Visible;
         AppCodeButton.IsEnabled = available && _appCode?.RelativePath != _document?.RelativePath;
-        HexButton.Visibility = _hexPreview is null ? Visibility.Collapsed : Visibility.Visible;
-        HexButton.IsEnabled = available;
-        HexButton.Content = _showHex ? "Hide hex" : "Show hex";
+        var isBinaryView = _hexPreview is not null;
+        HexButton.Visibility = StringsButton.Visibility = MetadataButton.Visibility = isBinaryView ? Visibility.Visible : Visibility.Collapsed;
+        HexButton.IsEnabled = StringsButton.IsEnabled = MetadataButton.IsEnabled = available;
+        HexButton.Content = _binaryViewMode == "hex" ? "Hide hex" : "Show hex";
+        StringsButton.Content = _binaryViewMode == "strings" ? "Hide strings" : "Show strings";
+        MetadataButton.Content = _binaryViewMode == "metadata" ? "Hide metadata" : "Metadata";
+        UpdateEngineButton();
         Editor.IsReadOnly = !available || _encoding is null;
-        RecoverButton.Visibility = _workspace is not null && _document is not null && Analyzer.CanRecover(_workspace, _document)
+        RecoverButton.Visibility = _workspace is not null && _document is not null &&
+            File.Exists(_workspace.OriginalPath(_document)) && Analyzer.CanRecover(_workspace, _document)
             ? Visibility.Visible : Visibility.Collapsed;
         RecoverButton.IsEnabled = available;
-        NativeButton.Visibility = _workspace is not null && Analyzer.CanDecompileNative(_workspace, _document)
+        NativeButton.Visibility = _workspace is not null && Analyzer.CanDecompileNative(_workspace,
+            _document is not null && File.Exists(_workspace.OriginalPath(_document)) ? _document : null)
             ? Visibility.Visible : Visibility.Collapsed;
         NativeButton.IsEnabled = available;
         FormatButton.Visibility = _document is not null && _document.Size <= 16 * 1024 * 1024 && Analyzer.CanFormat(_document.RelativePath)

@@ -23,6 +23,7 @@ public static partial class WorkspaceSearch
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (IsInstallerScript(file.RelativePath)) continue;
                 await using var input = OpenInput(workspace.CurrentPath(file));
                 var encoding = await ReadEncodingAsync(input, cancellationToken);
                 if (encoding is null) continue;

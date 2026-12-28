@@ -87,10 +87,11 @@ internal static partial class PackageTools
     public static async Task<string> ExtractAsarAsync(string source, string output, CancellationToken cancellationToken)
     {
         if (!ElectronAvailable || ExternalTools.Node is not { } node)
-            throw new InvalidOperationException("The Electron tools are unavailable. Run tools/Install-Engines.ps1 -Engine Electron.");
+            return await AsarReader.ExtractAsync(source, output, cancellationToken);
         var result = await ExternalTools.CaptureAsync(node, [ElectronScript, ElectronRoot, "extract", source, output],
             ToolTimeout, cancellationToken);
-        if (result.ExitCode != 0) throw new IOException(Diagnostic(result));
+        if (result.ExitCode != 0)
+            return await AsarReader.ExtractAsync(source, output, cancellationToken);
         return result.Output.Trim();
     }
 
